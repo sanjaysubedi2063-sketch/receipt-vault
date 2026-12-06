@@ -143,7 +143,7 @@ export default function LandingPage() {
 
       {/* Footer */}
       <footer className="bg-white border-t py-8 px-6 text-center text-xs text-slate-500">
-        © {new Date().getFullYear()} Receipt & Warranty Vault. Built for effortless warranty &
+        © 2026 Receipt & Warranty Vault. Built for effortless warranty &
         expense protection.
       </footer>
     </div>
