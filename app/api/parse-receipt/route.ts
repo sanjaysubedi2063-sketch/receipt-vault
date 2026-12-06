@@ -1,15 +1,78 @@
 import { NextResponse } from 'next/server'
 import { GoogleGenAI, Type } from '@google/genai'
+import { createClient } from '@/lib/supabase/server'
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! })
 
+const ALLOWED_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'application/pdf',
+])
+
+const MAX_FILE_BYTES = 10 * 1024 * 1024 // 10 MB
+
+// Simple in-memory per-user rate limiter (max 15 scans per 10 minutes per serverless instance)
+const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
+
+function checkRateLimit(userId: string): boolean {
+  const now = Date.now()
+  const windowMs = 10 * 60 * 1000
+  const entry = rateLimitMap.get(userId)
+
+  if (!entry || now > entry.resetAt) {
+    rateLimitMap.set(userId, { count: 1, resetAt: now + windowMs })
+    return true
+  }
+
+  if (entry.count >= 15) return false
+  entry.count += 1
+  return true
+}
+
 export async function POST(req: Request) {
   try {
+    // 1. Authenticate user before touching Gemini
+    const supabase = await createClient()
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser()
+
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Unauthorized. Please log in.' }, { status: 401 })
+    }
+
+    // 2. Enforce per-user rate limit
+    if (!checkRateLimit(user.id)) {
+      return NextResponse.json(
+        { error: 'Too many receipt scans. Please wait a few minutes and try again.' },
+        { status: 429 }
+      )
+    }
+
+    // 3. Validate file presence, MIME type, and size
     const formData = await req.formData()
     const file = formData.get('file') as File | null
 
     if (!file) {
-      return NextResponse.json({ error: 'No file provided' }, { status: 400 })
+      return NextResponse.json({ error: 'No file provided.' }, { status: 400 })
+    }
+
+    if (!ALLOWED_TYPES.has(file.type)) {
+      return NextResponse.json(
+        { error: 'Unsupported file type. Upload a JPG, PNG, WEBP, HEIC, or PDF.' },
+        { status: 400 }
+      )
+    }
+
+    if (file.size > MAX_FILE_BYTES) {
+      return NextResponse.json(
+        { error: 'File exceeds the 10 MB limit. Please upload a smaller image or PDF.' },
+        { status: 400 }
+      )
     }
 
     const arrayBuffer = await file.arrayBuffer()
@@ -25,11 +88,11 @@ export async function POST(req: Request) {
             mimeType: file.type,
           },
         },
-        `Extract receipt details from this image and return valid JSON.
+        `Extract receipt or invoice details from this document and return valid JSON.
 Rules:
-1. Date Conversion: If the receipt shows a Nepali Bikram Sambat (BS) date (e.g., year 2080–2090 like 2083/08/12 or 08/12/2083), convert it accurately to the Gregorian (AD) date in YYYY-MM-DD format. If no date is readable, use ${todayAD}.
-2. Currency: Detect the currency code (e.g., NPR for Rs./रू, USD for $, INR for ₹). Default to NPR if it is a Nepali store, otherwise USD.
-3. Warranty: If no explicit warranty period is printed, infer the standard manufacturer warranty in months (e.g., 12 for electronics/appliances, 24 for major home appliances, 0 for consumables).`,
+1. Date Conversion: If the document shows a Nepali Bikram Sambat (BS) date (e.g., year 2080-2090 like 2083/08/12 or 08/12/2083), convert it accurately to the Gregorian (AD) date in YYYY-MM-DD format. If no date is readable, use ${todayAD}.
+2. Currency: Detect the currency code (e.g., NPR for Rs., USD for $, INR for Rs/INR). Default to NPR if it is a Nepali store/institution, otherwise USD.
+3. Warranty: If no explicit warranty period is printed, infer the standard manufacturer warranty in months (e.g., 12 for electronics/appliances, 24 for major appliances, 0 for tuition fees, groceries, restaurants, or services).`,
       ],
       config: {
         responseMimeType: 'application/json',
@@ -37,7 +100,10 @@ Rules:
           type: Type.OBJECT,
           properties: {
             merchant_name: { type: Type.STRING },
-            purchase_date: { type: Type.STRING, description: 'Gregorian AD date in YYYY-MM-DD format' },
+            purchase_date: {
+              type: Type.STRING,
+              description: 'Gregorian AD date in YYYY-MM-DD format',
+            },
             total_amount: { type: Type.NUMBER },
             currency: { type: Type.STRING },
             category: { type: Type.STRING },
@@ -59,8 +125,13 @@ Rules:
       },
     })
 
-    return NextResponse.json(JSON.parse(response.text || '{}'))
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    const parsed = JSON.parse(response.text || '{}')
+    return NextResponse.json(parsed)
+  } catch (error: unknown) {
+    console.error('Receipt parse error:', error)
+    return NextResponse.json(
+      { error: 'Unable to process receipt right now. Please try again.' },
+      { status: 500 }
+    )
   }
 }

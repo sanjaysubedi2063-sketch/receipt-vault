@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
@@ -121,14 +121,32 @@ export default function DashboardPage() {
   }
 
   function handleFileSelect(selected: File | null) {
-    setFile(selected)
     setDraft(null)
     setErrorMsg('')
     if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl)
-    if (selected && selected.type.startsWith('image/')) {
+    setLocalPreviewUrl(null)
+
+    if (!selected) {
+      setFile(null)
+      return
+    }
+
+    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf']
+    if (!allowed.includes(selected.type)) {
+      setFile(null)
+      setErrorMsg('Unsupported file format. Please choose a JPG, PNG, WEBP, or PDF.')
+      return
+    }
+
+    if (selected.size > 10 * 1024 * 1024) {
+      setFile(null)
+      setErrorMsg('File is larger than 10 MB. Please choose a smaller file.')
+      return
+    }
+
+    setFile(selected)
+    if (selected.type.startsWith('image/')) {
       setLocalPreviewUrl(URL.createObjectURL(selected))
-    } else {
-      setLocalPreviewUrl(null)
     }
   }
 
@@ -148,14 +166,11 @@ export default function DashboardPage() {
       })
 
       const data = await res.json()
+      if (res.status === 401) {
+        router.push('/login')
+        return
+      }
       if (!res.ok) throw new Error(data.error || 'Failed to parse receipt')
-      setDraft({ ...data, is_tax_deductible: false })
-    } catch (err: any) {
-      setErrorMsg(err.message)
-    } finally {
-      setParsing(false)
-    }
-  }
 
   async function handleSaveReceipt() {
     if (!draft || !file || !userId) return
