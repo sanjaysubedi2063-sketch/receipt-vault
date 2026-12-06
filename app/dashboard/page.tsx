@@ -1,0 +1,746 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { createClient } from '@/lib/supabase/client'
+import { useRouter } from 'next/navigation'
+import {
+  Upload,
+  ShieldCheck,
+  AlertTriangle,
+  Clock,
+  LogOut,
+  Loader2,
+  Plus,
+  Search,
+  Eye,
+  Trash2,
+  X,
+  Receipt,
+  FileText,
+  Download,
+  CheckCircle2,
+} from 'lucide-react'
+
+interface ExtractedItem {
+  item_name: string
+  estimated_warranty_months: number
+  serial_number?: string
+}
+
+interface ParsedReceipt {
+  merchant_name: string
+  purchase_date: string
+  total_amount: number
+  currency: string
+  category: string
+  is_tax_deductible?: boolean
+  items: ExtractedItem[]
+}
+
+interface WarrantyRow {
+  id: string
+  receipt_id: string
+  item_name: string
+  serial_number: string | null
+  warranty_months: number
+  warranty_expires_at: string
+  receipts: {
+    merchant_name: string
+    purchase_date: string
+    total_amount: number
+    currency: string
+    is_tax_deductible: boolean
+    file_path: string
+  } | null
+}
+
+export default function DashboardPage() {
+  const supabase = createClient()
+  const router = useRouter()
+
+  const [userId, setUserId] = useState<string | null>(null)
+  const [userEmail, setUserEmail] = useState<string>('')
+  const [warranties, setWarranties] = useState<WarrantyRow[]>([])
+  const [loadingList, setLoadingList] = useState(true)
+
+  // Search & filter state
+  const [searchQuery, setSearchQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'active' | 'expiring' | 'expired' | 'receipt_only' | 'tax'
+  >('all')
+
+  // Upload & AI extraction state
+  const [file, setFile] = useState<File | null>(null)
+  const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null)
+  const [parsing, setParsing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [draft, setDraft] = useState<ParsedReceipt | null>(null)
+  const [errorMsg, setErrorMsg] = useState('')
+  const [toastMsg, setToastMsg] = useState('')
+
+  // Saved receipt preview modal state
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const [previewIsPdf, setPreviewIsPdf] = useState(false)
+  const [previewTitle, setPreviewTitle] = useState('')
+  const [loadingPreview, setLoadingPreview] = useState(false)
+
+  useEffect(() => {
+    async function init() {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+      if (!user) {
+        router.push('/login')
+        return
+      }
+      setUserId(user.id)
+      setUserEmail(user.email || '')
+      fetchWarranties()
+    }
+    init()
+  }, [])
+
+  function showToast(msg: string) {
+    setToastMsg(msg)
+    setTimeout(() => setToastMsg(''), 4000)
+  }
+
+  async function fetchWarranties() {
+    setLoadingList(true)
+    const { data, error } = await supabase
+      .from('warranty_items')
+      .select(
+        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, receipts(merchant_name, purchase_date, total_amount, currency, is_tax_deductible, file_path)'
+      )
+      .order('warranty_expires_at', { ascending: true })
+
+    if (!error && data) {
+      setWarranties(data as unknown as WarrantyRow[])
+    }
+    setLoadingList(false)
+  }
+
+  function handleFileSelect(selected: File | null) {
+    setFile(selected)
+    setDraft(null)
+    setErrorMsg('')
+    if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl)
+    if (selected && selected.type.startsWith('image/')) {
+      setLocalPreviewUrl(URL.createObjectURL(selected))
+    } else {
+      setLocalPreviewUrl(null)
+    }
+  }
+
+  async function handleAnalyzeReceipt() {
+    if (!file) return
+    setParsing(true)
+    setErrorMsg('')
+    setDraft(null)
+
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+
+      const res = await fetch('/api/parse-receipt', {
+        method: 'POST',
+        body: formData,
+      })
+
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to parse receipt')
+      setDraft({ ...data, is_tax_deductible: false })
+    } catch (err: any) {
+      setErrorMsg(err.message)
+    } finally {
+      setParsing(false)
+    }
+  }
+
+  async function handleSaveReceipt() {
+    if (!draft || !file || !userId) return
+    setSaving(true)
+    setErrorMsg('')
+
+    try {
+      const fileExt = file.name.split('.').pop() || 'jpg'
+      const filePath = `${userId}/${Date.now()}.${fileExt}`
+
+      const { error: uploadError } = await supabase.storage
+        .from('receipts')
+        .upload(filePath, file)
+
+      if (uploadError) throw uploadError
+
+      const { data: receiptRow, error: receiptError } = await supabase
+        .from('receipts')
+        .insert({
+          user_id: userId,
+          merchant_name: draft.merchant_name,
+          purchase_date: draft.purchase_date,
+          total_amount: draft.total_amount,
+          currency: draft.currency || 'NPR',
+          category: draft.category || 'General',
+          is_tax_deductible: Boolean(draft.is_tax_deductible),
+          file_path: filePath,
+        })
+        .select('id')
+        .single()
+
+      if (receiptError) throw receiptError
+
+      const purchaseDate = new Date(draft.purchase_date)
+      const itemsToInsert = draft.items.map((item) => {
+        const months = Number(item.estimated_warranty_months ?? 0)
+        const exp = new Date(purchaseDate)
+        exp.setMonth(exp.getMonth() + months)
+        return {
+          receipt_id: receiptRow.id,
+          user_id: userId,
+          item_name: item.item_name,
+          serial_number: item.serial_number || null,
+          warranty_months: months,
+          warranty_expires_at: exp.toISOString().split('T')[0],
+        }
+      })
+
+      const { error: itemsError } = await supabase
+        .from('warranty_items')
+        .insert(itemsToInsert)
+
+      if (itemsError) throw itemsError
+
+      setDraft(null)
+      setFile(null)
+      if (localPreviewUrl) {
+        URL.revokeObjectURL(localPreviewUrl)
+        setLocalPreviewUrl(null)
+      }
+      await fetchWarranties()
+      showToast('Saved to your vault!')
+    } catch (err: any) {
+      setErrorMsg(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleViewReceipt(filePath?: string, title?: string) {
+    if (!filePath) return
+    setLoadingPreview(true)
+    setPreviewTitle(title || 'Receipt Document')
+    setPreviewIsPdf(filePath.toLowerCase().endsWith('.pdf'))
+
+    const { data, error } = await supabase.storage
+      .from('receipts')
+      .createSignedUrl(filePath, 3600)
+
+    if (!error && data?.signedUrl) {
+      setPreviewUrl(data.signedUrl)
+    } else {
+      setErrorMsg('Could not load receipt file.')
+    }
+    setLoadingPreview(false)
+  }
+
+  async function handleDeleteItem(item: WarrantyRow) {
+    const confirmed = window.confirm(`Delete "${item.item_name}" from your vault?`)
+    if (!confirmed) return
+
+    const { error } = await supabase.from('warranty_items').delete().eq('id', item.id)
+
+    if (!error) {
+      // Check if any other items share this receipt before cleaning up storage & receipt row
+      const remainingForReceipt = warranties.filter(
+        (w) => w.receipt_id === item.receipt_id && w.id !== item.id
+      )
+      if (remainingForReceipt.length === 0 && item.receipts?.file_path) {
+        await supabase.storage.from('receipts').remove([item.receipts.file_path])
+        await supabase.from('receipts').delete().eq('id', item.receipt_id)
+      }
+
+      setWarranties((prev) => prev.filter((w) => w.id !== item.id))
+      showToast('Item removed from vault.')
+    } else {
+      setErrorMsg(error.message)
+    }
+  }
+
+  function handleExportTaxCsv() {
+    const taxItems = warranties.filter((w) => w.receipts?.is_tax_deductible)
+    if (taxItems.length === 0) {
+      showToast('No tax-deductible items to export yet.')
+      return
+    }
+
+    const headers = ['Item Name', 'Merchant', 'Purchase Date', 'Amount', 'Currency', 'Warranty Months']
+    const rows = taxItems.map((w) => [
+      `"${w.item_name.replace(/"/g, '""')}"`,
+      `"${(w.receipts?.merchant_name || '').replace(/"/g, '""')}"`,
+      w.receipts?.purchase_date || '',
+      w.receipts?.total_amount ?? 0,
+      w.receipts?.currency || 'NPR',
+      w.warranty_months,
+    ])
+
+    const csvContent =
+      'data:text/csv;charset=utf-8,' +
+      [headers.join(','), ...rows.map((r) => r.join(','))].join('\n')
+
+    const link = document.createElement('a')
+    link.setAttribute('href', encodeURI(csvContent))
+    link.setAttribute('download', `tax_deductible_receipts_${new Date().toISOString().split('T')[0]}.csv`)
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+  }
+
+  async function handleLogout() {
+    await supabase.auth.signOut()
+    router.push('/login')
+  }
+
+  function getDaysRemaining(expiryDateStr: string) {
+    const today = new Date()
+    const expiry = new Date(expiryDateStr)
+    const diffTime = expiry.getTime() - today.getTime()
+    return Math.ceil(diffTime / (1000 * 60 * 60 * 24))
+  }
+
+  // Summary Metrics
+  const activeCount = warranties.filter(
+    (w) => w.warranty_months > 0 && getDaysRemaining(w.warranty_expires_at) >= 0
+  ).length
+  const expiringCount = warranties.filter((w) => {
+    const d = getDaysRemaining(w.warranty_expires_at)
+    return w.warranty_months > 0 && d >= 0 && d <= 30
+  }).length
+  const taxCount = warranties.filter((w) => w.receipts?.is_tax_deductible).length
+
+  // Filter & search logic
+  const filteredWarranties = warranties.filter((w) => {
+    const daysLeft = getDaysRemaining(w.warranty_expires_at)
+    const hasWarranty = w.warranty_months > 0
+    const matchesSearch =
+      w.item_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (w.receipts?.merchant_name || '').toLowerCase().includes(searchQuery.toLowerCase())
+
+    if (!matchesSearch) return false
+    if (statusFilter === 'active') return hasWarranty && daysLeft > 30
+    if (statusFilter === 'expiring') return hasWarranty && daysLeft >= 0 && daysLeft <= 30
+    if (statusFilter === 'expired') return hasWarranty && daysLeft < 0
+    if (statusFilter === 'receipt_only') return !hasWarranty
+    if (statusFilter === 'tax') return Boolean(w.receipts?.is_tax_deductible)
+    return true
+  })
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-2 text-sm">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+          <span>{toastMsg}</span>
+        </div>
+      )}
+
+      {/* Top Navbar */}
+      <header className="bg-white border-b px-6 py-4 flex items-center justify-between sticky top-0 z-30">
+        <div className="flex items-center gap-2 font-bold text-lg">
+          <ShieldCheck className="w-6 h-6 text-emerald-600" />
+          <span>Receipt & Warranty Vault</span>
+        </div>
+        <div className="flex items-center gap-4">
+          <span className="hidden sm:inline text-xs text-slate-500">{userEmail}</span>
+          <button
+            onClick={handleLogout}
+            className="flex items-center gap-1.5 text-sm text-slate-600 hover:text-slate-900"
+          >
+            <LogOut className="w-4 h-4" />
+            Log out
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-4xl mx-auto p-6 space-y-6">
+        {/* Top Summary Stat Cards */}
+        <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-white border rounded-xl p-4 shadow-sm">
+            <p className="text-xs font-medium text-slate-500 uppercase">Active Warranties</p>
+            <p className="text-2xl font-bold text-slate-900 mt-1">{activeCount}</p>
+          </div>
+          <div className="bg-white border rounded-xl p-4 shadow-sm">
+            <p className="text-xs font-medium text-amber-600 uppercase">Expiring Within 30 Days</p>
+            <p className="text-2xl font-bold text-amber-700 mt-1">{expiringCount}</p>
+          </div>
+          <div className="bg-white border rounded-xl p-4 shadow-sm flex items-center justify-between">
+            <div>
+              <p className="text-xs font-medium text-blue-600 uppercase">Tax-Deductible Records</p>
+              <p className="text-2xl font-bold text-slate-900 mt-1">{taxCount}</p>
+            </div>
+            <button
+              onClick={handleExportTaxCsv}
+              title="Download Tax CSV"
+              className="p-2 rounded-lg border text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+          </div>
+        </section>
+
+        {/* Upload Card */}
+        <section className="bg-white rounded-xl border p-6 shadow-sm space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-semibold flex items-center gap-2">
+              <Plus className="w-5 h-5 text-emerald-600" />
+              Add New Receipt or Invoice
+            </h2>
+            <span className="text-xs text-slate-400">JPG, PNG, WEBP, or PDF</span>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+            <input
+              type="file"
+              accept="image/*,application/pdf"
+              onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
+              className="block w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200"
+            />
+            <button
+              onClick={handleAnalyzeReceipt}
+              disabled={!file || parsing}
+              className="bg-slate-900 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-2 shrink-0"
+            >
+              {parsing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+              {parsing ? 'Scanning with AI...' : 'Scan Receipt'}
+            </button>
+          </div>
+
+          {errorMsg && (
+            <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg p-3">
+              {errorMsg}
+            </p>
+          )}
+
+          {/* Review Extracted Data Before Saving */}
+          {draft && (
+            <div className="border-t pt-5 grid grid-cols-1 md:grid-cols-3 gap-6">
+              {/* Side-by-side Document Preview */}
+              <div className="bg-slate-100 rounded-lg border p-3 flex items-center justify-center max-h-72 overflow-hidden">
+                {localPreviewUrl ? (
+                  <img
+                    src={localPreviewUrl}
+                    alt="Receipt preview"
+                    className="max-h-64 w-auto rounded object-contain"
+                  />
+                ) : (
+                  <div className="text-center text-slate-500 space-y-1">
+                    <FileText className="w-10 h-10 mx-auto text-slate-400" />
+                    <p className="text-xs font-medium">{file?.name}</p>
+                  </div>
+                )}
+              </div>
+
+              {/* Editable Form Fields */}
+              <div className="md:col-span-2 space-y-4">
+                <h3 className="font-medium text-xs text-slate-500 uppercase tracking-wider">
+                  Verify Extracted Details
+                </h3>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="text-xs text-slate-500">Store / Merchant</label>
+                    <input
+                      value={draft.merchant_name}
+                      onChange={(e) => setDraft({ ...draft, merchant_name: e.target.value })}
+                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-500">Purchase Date (AD)</label>
+                    <input
+                      type="date"
+                      value={draft.purchase_date}
+                      onChange={(e) => setDraft({ ...draft, purchase_date: e.target.value })}
+                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-500">Total ({draft.currency || 'NPR'})</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      placeholder="0"
+                      value={draft.total_amount === 0 ? '' : draft.total_amount}
+                      onChange={(e) => {
+                        const raw = e.target.value
+                        setDraft({ ...draft, total_amount: raw === '' ? 0 : Number(raw) })
+                      }}
+                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs text-slate-500">
+                      Detected Items & Warranty Months (0 = Receipt Only)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          items: [...draft.items, { item_name: '', estimated_warranty_months: 12 }],
+                        })
+                      }
+                      className="text-xs text-emerald-600 hover:text-emerald-700 font-medium"
+                    >
+                      + Add Item
+                    </button>
+                  </div>
+
+                  {draft.items.map((item, idx) => (
+                    <div key={idx} className="flex gap-2 items-center">
+                      <input
+                        placeholder="Item name"
+                        value={item.item_name}
+                        onChange={(e) => {
+                          const updated = [...draft.items]
+                          updated[idx].item_name = e.target.value
+                          setDraft({ ...draft, items: updated })
+                        }}
+                        className="flex-1 border rounded-lg px-3 py-1.5 text-sm"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="0"
+                        value={item.estimated_warranty_months === 0 ? '' : item.estimated_warranty_months}
+                        onChange={(e) => {
+                          const raw = e.target.value
+                          const updated = [...draft.items]
+                          updated[idx].estimated_warranty_months = raw === '' ? 0 : Number(raw)
+                          setDraft({ ...draft, items: updated })
+                        }}
+                        className="w-20 border rounded-lg px-3 py-1.5 text-sm"
+                      />
+                      {draft.items.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft({
+                              ...draft,
+                              items: draft.items.filter((_, i) => i !== idx),
+                            })
+                          }
+                          className="p-1.5 text-slate-400 hover:text-red-600"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.is_tax_deductible)}
+                    onChange={(e) => setDraft({ ...draft, is_tax_deductible: e.target.checked })}
+                    className="rounded border-slate-300"
+                  />
+                  Mark as business / tax-deductible expense
+                </label>
+
+                <div className="flex gap-2">
+                  <button
+                    onClick={handleSaveReceipt}
+                    disabled={saving}
+                    className="bg-emerald-600 text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {saving ? 'Saving to Vault...' : 'Confirm & Save to Vault'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft(null)
+                      setFile(null)
+                    }}
+                    className="px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Saved Items List */}
+        <section className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold">
+              Your Protected Vault ({filteredWarranties.length})
+            </h2>
+
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                placeholder="Search item or store..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full bg-white border rounded-lg pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+          </div>
+
+          {/* Filter Pills */}
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'all', label: 'All' },
+              { id: 'active', label: 'Active Warranty' },
+              { id: 'expiring', label: 'Expiring Soon' },
+              { id: 'expired', label: 'Expired' },
+              { id: 'receipt_only', label: 'Receipt Only' },
+              { id: 'tax', label: 'Tax Deductible' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setStatusFilter(tab.id as any)}
+                className={`px-3 py-1 rounded-full text-xs font-medium transition ${
+                  statusFilter === tab.id
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white border text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {loadingList ? (
+            <p className="text-sm text-slate-500">Loading your vault...</p>
+          ) : filteredWarranties.length === 0 ? (
+            <div className="bg-white border rounded-xl p-8 text-center text-slate-500 text-sm">
+              No matching records found.
+            </div>
+          ) : (
+            <div className="grid gap-3">
+              {filteredWarranties.map((w) => {
+                const hasWarranty = w.warranty_months > 0
+                const daysLeft = getDaysRemaining(w.warranty_expires_at)
+                const isExpired = hasWarranty && daysLeft < 0
+                const isExpiringSoon = hasWarranty && daysLeft >= 0 && daysLeft <= 30
+
+                return (
+                  <div
+                    key={w.id}
+                    className="bg-white border rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-semibold text-slate-900">{w.item_name}</h3>
+                        {w.receipts?.is_tax_deductible && (
+                          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
+                            Tax Deductible
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        {w.receipts?.merchant_name} • Purchased {w.receipts?.purchase_date}
+                        {w.receipts?.total_amount
+                          ? ` • ${w.receipts.currency} ${w.receipts.total_amount}`
+                          : ''}
+                        {hasWarranty ? ` • ${w.warranty_months} mo warranty` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {!hasWarranty ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600">
+                          <Receipt className="w-3.5 h-3.5" />
+                          Receipt Only
+                        </span>
+                      ) : isExpired ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600">
+                          <Clock className="w-3.5 h-3.5" />
+                          Expired ({w.warranty_expires_at})
+                        </span>
+                      ) : isExpiringSoon ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-800">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          {daysLeft}d left ({w.warranty_expires_at})
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          {daysLeft}d left ({w.warranty_expires_at})
+                        </span>
+                      )}
+
+                      <button
+                        onClick={() => handleViewReceipt(w.receipts?.file_path, w.item_name)}
+                        disabled={loadingPreview}
+                        title="View Original Receipt"
+                        className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        onClick={() => handleDeleteItem(w)}
+                        title="Delete Item"
+                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg border"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      </main>
+
+      {/* Receipt Image / PDF Preview Modal */}
+      {previewUrl && (
+        <div
+          onClick={() => setPreviewUrl(null)}
+          className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-xl max-w-2xl w-full overflow-hidden shadow-xl"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b">
+              <div className="flex items-center gap-2 font-medium text-sm">
+                <Receipt className="w-4 h-4 text-emerald-600" />
+                <span>{previewTitle}</span>
+              </div>
+              <button
+                onClick={() => setPreviewUrl(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 bg-slate-100 flex justify-center max-h-[80vh] overflow-auto">
+              {previewIsPdf ? (
+                <iframe src={previewUrl} className="w-full h-[70vh] rounded border bg-white" />
+              ) : (
+                <img
+                  src={previewUrl}
+                  alt={previewTitle}
+                  className="max-w-full h-auto rounded-lg shadow-sm"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
