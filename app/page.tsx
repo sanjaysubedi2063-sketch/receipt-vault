@@ -1,6 +1,9 @@
+'use client'
+
+import { useEffect } from 'react'
 import Link from 'next/link'
-import { createClient } from '@/lib/supabase/server'
-import { redirect } from 'next/navigation'
+import { useRouter } from 'next/navigation'
+import { createClient } from '@/lib/supabase/client'
 import {
   ShieldCheck,
   Sparkles,
@@ -11,16 +14,17 @@ import {
   Receipt,
 } from 'lucide-react'
 
-export default async function LandingPage() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
+export default function LandingPage() {
+  const router = useRouter()
+  const supabase = createClient()
 
-  // If user is already logged in, send them straight to their vault
-  if (user) {
-    redirect('/dashboard')
-  }
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data: { user } }) => {
+      if (user) {
+        router.replace('/dashboard')
+      }
+    })
+  }, [router, supabase])
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
