@@ -1,11 +1,6 @@
-﻿'use client'
-
-export const instant = false
-
-import { useEffect } from 'react'
+﻿import { Suspense } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import { createClient } from '@/lib/supabase/client'
+import { AuthRedirect } from './auth-redirect'
 import {
   ShieldCheck,
   Sparkles,
@@ -17,19 +12,12 @@ import {
 } from 'lucide-react'
 
 export default function LandingPage() {
-  const router = useRouter()
-  const supabase = createClient()
-
-  useEffect(() => {
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      if (user) {
-        router.replace('/dashboard')
-      }
-    })
-  }, [router, supabase])
-
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      <Suspense fallback={null}>
+        <AuthRedirect />
+      </Suspense>
+
       {/* Top Navbar */}
       <header className="bg-white/80 backdrop-blur border-b sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
@@ -68,7 +56,7 @@ export default function LandingPage() {
 
           <p className="text-lg sm:text-xl text-slate-600 max-w-2xl mx-auto">
             Snap a photo or upload a PDF invoice. Our AI extracts items, dates, and warranty
-            periods automaticallyâ€”and emails you 30 days before coverage expires.
+            periods automatically—and emails you 30 days before coverage expires.
           </p>
 
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -145,8 +133,7 @@ export default function LandingPage() {
 
       {/* Footer */}
       <footer className="bg-white border-t py-8 px-6 text-center text-xs text-slate-500">
-        &copy; 2026 Receipt & Warranty Vault. Built for effortless warranty &
-        expense protection.
+        &copy; 2026 Receipt & Warranty Vault. Built for effortless warranty & expense protection.
       </footer>
     </div>
   )
