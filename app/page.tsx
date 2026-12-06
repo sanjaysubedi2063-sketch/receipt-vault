@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import { useEffect } from 'react'
 import Link from 'next/link'
@@ -66,7 +66,7 @@ export default function LandingPage() {
 
           <p className="text-lg sm:text-xl text-slate-600 max-w-2xl mx-auto">
             Snap a photo or upload a PDF invoice. Our AI extracts items, dates, and warranty
-            periods automatically—and emails you 30 days before coverage expires.
+            periods automaticallyâ€”and emails you 30 days before coverage expires.
           </p>
 
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -143,7 +143,7 @@ export default function LandingPage() {
 
       {/* Footer */}
       <footer className="bg-white border-t py-8 px-6 text-center text-xs text-slate-500">
-        © 2026 Receipt & Warranty Vault. Built for effortless warranty &
+        &copy; 2026 Receipt & Warranty Vault. Built for effortless warranty &
         expense protection.
       </footer>
     </div>
