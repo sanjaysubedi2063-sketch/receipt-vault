@@ -1,5 +1,4 @@
-﻿export const instant = false
-import { Suspense } from 'react'
+﻿import { Suspense } from 'react'
 import Link from 'next/link'
 import { AuthRedirect } from './auth-redirect'
 import {
