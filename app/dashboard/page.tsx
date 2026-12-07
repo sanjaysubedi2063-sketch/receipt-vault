@@ -31,6 +31,10 @@ import {
   Briefcase,
   User,
   RotateCcw,
+  BarChart3,
+  ChevronDown,
+  ChevronUp,
+  Store,
 } from 'lucide-react'
 
 type VaultSpace = 'personal' | 'business'
@@ -112,6 +116,7 @@ interface EditDraft {
   vat_amount: number
   total_amount: number
   currency: string
+  category: string
   vault_space: VaultSpace
   is_tax_deductible: boolean
 }
@@ -210,8 +215,9 @@ export default function DashboardPage() {
   const [warranties, setWarranties] = useState<WarrantyRow[]>([])
   const [loadingList, setLoadingList] = useState(true)
 
-  // Space, search, status, sort & fiscal period filter state
+  // Space, insights toggle, search, status, sort & fiscal period filter state
   const [spaceFilter, setSpaceFilter] = useState<SpaceFilter>('all')
+  const [showInsights, setShowInsights] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'returnable' | 'active' | 'expiring' | 'expired' | 'receipt_only' | 'tax'
@@ -476,6 +482,7 @@ export default function DashboardPage() {
             previewUrl,
             draft: {
               ...data,
+              category: data.category || 'General',
               seller_pan_vat: data.seller_pan_vat || '',
               invoice_number: data.invoice_number || '',
               taxable_amount: taxable,
@@ -560,7 +567,7 @@ export default function DashboardPage() {
           vat_amount: Number(draft.vat_amount || 0),
           total_amount: Number(draft.total_amount || 0),
           currency: draft.currency || 'NPR',
-          category: draft.category || 'General',
+          category: draft.category?.trim() || 'General',
           vault_space: draft.vault_space || 'personal',
           is_tax_deductible: Boolean(draft.is_tax_deductible),
           file_path: filePath,
@@ -659,6 +666,7 @@ export default function DashboardPage() {
       vat_amount: vat,
       total_amount: total,
       currency: w.receipts?.currency || 'NPR',
+      category: w.receipts?.category || 'General',
       vault_space: w.receipts?.vault_space || 'personal',
       is_tax_deductible: Boolean(w.receipts?.is_tax_deductible),
     })
@@ -705,6 +713,7 @@ export default function DashboardPage() {
           taxable_amount: Number(editingItem.taxable_amount || 0),
           vat_amount: Number(editingItem.vat_amount || 0),
           total_amount: Number(editingItem.total_amount || 0),
+          category: editingItem.category.trim() || 'General',
           vault_space: editingItem.vault_space,
           is_tax_deductible: editingItem.is_tax_deductible,
         })
@@ -762,7 +771,6 @@ export default function DashboardPage() {
     }
   }
 
-  // Smart .ics Calendar Reminder (Targets active return deadline 2d prior, or warranty deadline 14d prior)
   function handleDownloadCalendarReminder(w: WarrantyRow) {
     const today = new Date()
     const hasActiveReturn =
@@ -1062,6 +1070,78 @@ export default function DashboardPage() {
   const taxRows = scopedWarranties.filter((w) => w.receipts?.is_tax_deductible)
   const reclaimableVatSummary = formatCurrencyTotals(taxRows, 'vat_amount')
 
+  // Spend & Category Insights Aggregation (Deduplicated per receipt)
+  const uniqueScopedReceipts = Array.from(
+    new Map(
+      scopedWarranties
+        .filter((w) => w.receipts)
+        .map((w) => [w.receipt_id, w.receipts!])
+    ).values()
+  )
+
+  const categoryBreakdown = (() => {
+    const map = new Map<
+      string,
+      { category: string; count: number; currencyTotals: Map<string, number>; rawSum: number }
+    >()
+    for (const r of uniqueScopedReceipts) {
+      const cat = (r.category || 'General').trim() || 'General'
+      const curr = (r.currency || 'NPR').toUpperCase()
+      const amt = Number(r.total_amount || 0)
+      if (!map.has(cat)) {
+        map.set(cat, { category: cat, count: 0, currencyTotals: new Map(), rawSum: 0 })
+      }
+      const entry = map.get(cat)!
+      entry.count += 1
+      entry.rawSum += amt
+      entry.currencyTotals.set(curr, (entry.currencyTotals.get(curr) || 0) + amt)
+    }
+    return Array.from(map.values()).sort((a, b) => b.rawSum - a.rawSum)
+  })()
+
+  const maxCategorySum = categoryBreakdown[0]?.rawSum || 1
+
+  const topMerchants = (() => {
+    const map = new Map<
+      string,
+      { merchant: string; count: number; currencyTotals: Map<string, number>; rawSum: number }
+    >()
+    for (const r of uniqueScopedReceipts) {
+      const name = (r.merchant_name || 'Unknown').trim() || 'Unknown'
+      const curr = (r.currency || 'NPR').toUpperCase()
+      const amt = Number(r.total_amount || 0)
+      if (!map.has(name)) {
+        map.set(name, { merchant: name, count: 0, currencyTotals: new Map(), rawSum: 0 })
+      }
+      const entry = map.get(name)!
+      entry.count += 1
+      entry.rawSum += amt
+      entry.currencyTotals.set(curr, (entry.currencyTotals.get(curr) || 0) + amt)
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.rawSum - a.rawSum)
+      .slice(0, 4)
+  })()
+
+  const monthlyTrend = (() => {
+    const map = new Map<string, { monthKey: string; rawSum: number; count: number }>()
+    for (const r of uniqueScopedReceipts) {
+      if (!r.purchase_date || r.purchase_date.length < 7) continue
+      const key = r.purchase_date.slice(0, 7) // YYYY-MM
+      if (!map.has(key)) {
+        map.set(key, { monthKey: key, rawSum: 0, count: 0 })
+      }
+      const entry = map.get(key)!
+      entry.rawSum += Number(r.total_amount || 0)
+      entry.count += 1
+    }
+    return Array.from(map.values())
+      .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+      .slice(-6)
+  })()
+
+  const maxMonthlySum = Math.max(...monthlyTrend.map((m) => m.rawSum), 1)
+
   // Filter, search & sort logic
   const filteredWarranties = scopedWarranties
     .filter((w) => {
@@ -1076,6 +1156,7 @@ export default function DashboardPage() {
         (w.receipts?.merchant_name || '').toLowerCase().includes(q) ||
         (w.serial_number || '').toLowerCase().includes(q) ||
         (w.notes || '').toLowerCase().includes(q) ||
+        (w.receipts?.category || '').toLowerCase().includes(q) ||
         (w.receipts?.seller_pan_vat || '').toLowerCase().includes(q) ||
         (w.receipts?.invoice_number || '').toLowerCase().includes(q)
 
@@ -1154,7 +1235,7 @@ export default function DashboardPage() {
             })}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <Calendar className="w-4 h-4 text-emerald-600 shrink-0" />
             <span className="text-xs font-medium text-slate-600">Period:</span>
             <select
@@ -1168,6 +1249,20 @@ export default function DashboardPage() {
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={() => setShowInsights((v) => !v)}
+              className="border rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 flex items-center gap-1"
+            >
+              <BarChart3 className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Insights</span>
+              {showInsights ? (
+                <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+              )}
+            </button>
           </div>
         </section>
 
@@ -1226,6 +1321,133 @@ export default function DashboardPage() {
             </div>
           </div>
         </section>
+
+        {/* Visual Spending & Category Insights Panel */}
+        {showInsights && uniqueScopedReceipts.length > 0 && (
+          <section className="bg-white border rounded-xl p-5 shadow-sm space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-800 flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-emerald-600" />
+                <span>
+                  Spending & Category Insights ({uniqueScopedReceipts.length} receipt
+                  {uniqueScopedReceipts.length === 1 ? '' : 's'})
+                </span>
+              </h2>
+              <span className="text-xs text-slate-400">
+                {spaceFilter === 'all'
+                  ? 'All Spaces'
+                  : spaceFilter === 'business'
+                    ? 'Business Space'
+                    : 'Personal Space'}{' '}
+                • {PERIOD_RANGES[periodFilter].label}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {/* Left: Spend by Category Bars */}
+              <div className="space-y-2.5">
+                <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
+                  Spend by Category
+                </p>
+                <div className="space-y-2.5">
+                  {categoryBreakdown.slice(0, 5).map((cat) => {
+                    const pct = Math.max(6, Math.round((cat.rawSum / maxCategorySum) * 100))
+                    const amountLabel = Array.from(cat.currencyTotals.entries())
+                      .map(
+                        ([curr, sum]) =>
+                          `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
+                      )
+                      .join(' • ')
+
+                    return (
+                      <div key={cat.category} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-slate-800">
+                            {cat.category}{' '}
+                            <span className="text-slate-400 font-normal">({cat.count})</span>
+                          </span>
+                          <span className="font-semibold text-slate-700">{amountLabel}</span>
+                        </div>
+                        <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500 rounded-full transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* Right: Top Merchants & Monthly Trend */}
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                    <Store className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Top Merchants</span>
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {topMerchants.map((m) => {
+                      const amountLabel = Array.from(m.currencyTotals.entries())
+                        .map(
+                          ([curr, sum]) =>
+                            `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
+                        )
+                        .join(' • ')
+                      return (
+                        <div
+                          key={m.merchant}
+                          className="bg-slate-50 border rounded-lg px-3 py-2 flex flex-col justify-between"
+                        >
+                          <span className="text-xs font-medium text-slate-800 truncate">
+                            {m.merchant}
+                          </span>
+                          <div className="flex items-center justify-between mt-1">
+                            <span className="text-[11px] text-slate-400">
+                              {m.count} bill{m.count === 1 ? '' : 's'}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-700">
+                              {amountLabel}
+                            </span>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {monthlyTrend.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
+                      Monthly Spend Trend
+                    </p>
+                    <div className="grid grid-cols-6 gap-2 items-end h-20 pt-2 px-1 bg-slate-50 border rounded-lg">
+                      {monthlyTrend.map((m) => {
+                        const barHeight = Math.max(14, Math.round((m.rawSum / maxMonthlySum) * 100))
+                        return (
+                          <div
+                            key={m.monthKey}
+                            title={`${m.monthKey}: ${m.rawSum.toLocaleString()} (${m.count} receipts)`}
+                            className="flex flex-col items-center justify-end h-full pb-1.5 gap-1"
+                          >
+                            <div
+                              className="w-full max-w-[26px] bg-slate-800 rounded-t transition-all"
+                              style={{ height: `${barHeight}%` }}
+                            />
+                            <span className="text-[10px] text-slate-500 font-medium">
+                              {m.monthKey.slice(5)}
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* Upload Card */}
         <section className="bg-white rounded-xl border p-6 shadow-sm space-y-4">
@@ -1408,12 +1630,23 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="sm:col-span-2">
+                    <div>
                       <label className="text-xs text-slate-500">Store / Seller Name</label>
                       <input
                         value={draft.merchant_name}
                         onChange={(e) =>
                           updateCurrentDraft({ ...draft, merchant_name: e.target.value })
+                        }
+                        className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500">Category</label>
+                      <input
+                        placeholder="e.g. Electronics, Appliances, Tuition"
+                        value={draft.category || 'General'}
+                        onChange={(e) =>
+                          updateCurrentDraft({ ...draft, category: e.target.value })
                         }
                         className="w-full border rounded-lg px-3 py-1.5 text-sm"
                       />
@@ -1703,7 +1936,7 @@ export default function DashboardPage() {
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
-                  placeholder="Search item, store, PAN, serial..."
+                  placeholder="Search item, store, category, PAN..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full bg-white border rounded-lg pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
@@ -1728,7 +1961,10 @@ export default function DashboardPage() {
           <div className="flex flex-wrap gap-2">
             {[
               { id: 'all', label: 'All' },
-              { id: 'returnable', label: `Return Window${activeReturnCount > 0 ? ` (${activeReturnCount})` : ''}` },
+              {
+                id: 'returnable',
+                label: `Return Window${activeReturnCount > 0 ? ` (${activeReturnCount})` : ''}`,
+              },
               { id: 'active', label: 'Active Warranty' },
               { id: 'expiring', label: 'Expiring Soon' },
               { id: 'expired', label: 'Expired' },
@@ -1786,6 +2022,11 @@ export default function DashboardPage() {
                         >
                           {space === 'business' ? 'Business' : 'Personal'}
                         </span>
+                        {w.receipts?.category && w.receipts.category !== 'General' && (
+                          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            {w.receipts.category}
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleToggleTaxStatus(w)}
@@ -1883,7 +2124,7 @@ export default function DashboardPage() {
 
                       <button
                         onClick={() => openEditModal(w)}
-                        title="Edit Item, Return Window & Tax Details"
+                        title="Edit Item, Category & Tax Details"
                         className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border"
                       >
                         <Pencil className="w-4 h-4" />
@@ -1928,7 +2169,7 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between px-5 py-3.5 border-b">
               <h3 className="font-semibold text-sm flex items-center gap-2">
                 <Pencil className="w-4 h-4 text-emerald-600" />
-                Edit Vault Item, Return Window & Tax Info
+                Edit Vault Item, Category & Tax Info
               </h3>
               <button
                 type="button"
@@ -2037,16 +2278,26 @@ export default function DashboardPage() {
                 />
               </div>
 
-              <div>
-                <label className="text-xs font-medium text-slate-600">Store / Seller Name</label>
-                <input
-                  required
-                  value={editingItem.merchant_name}
-                  onChange={(e) =>
-                    setEditingItem({ ...editingItem, merchant_name: e.target.value })
-                  }
-                  className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Store / Seller Name</label>
+                  <input
+                    required
+                    value={editingItem.merchant_name}
+                    onChange={(e) =>
+                      setEditingItem({ ...editingItem, merchant_name: e.target.value })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Category</label>
+                  <input
+                    value={editingItem.category}
+                    onChange={(e) => setEditingItem({ ...editingItem, category: e.target.value })}
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
