@@ -33,6 +33,8 @@ import {
   RotateCcw,
   BarChart3,
   ChevronDown,
+  Copy,
+  Phone,
   ChevronUp,
   Share2,
   Store,
@@ -280,6 +282,7 @@ export default function DashboardPage() {
   const [editingItem, setEditingItem] = useState<EditDraft | null>(null)
   const [updatingItem, setUpdatingItem] = useState(false)
   const [addingSiblingItem, setAddingSiblingItem] = useState(false)
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null)
 
   // Inline tax toggle & export loading states
   const [togglingTaxReceiptId, setTogglingTaxReceiptId] = useState<string | null>(null)
@@ -922,6 +925,54 @@ export default function DashboardPage() {
       setErrorMsg(message)
     } finally {
       setSavingManual(false)
+    }
+  }
+
+  function extractPhoneFromNotes(notes: string | null): string | null {
+    if (!notes) return null
+    const match = notes.match(/(?:\+?\d[\d\s\-()]{6,}\d)/)
+    return match ? match[0].trim() : null
+  }
+
+  async function handleDuplicateItem(w: WarrantyRow) {
+    if (!userId) return
+    setDuplicatingId(w.id)
+    setErrorMsg('')
+
+    try {
+      const clonedName = `${w.item_name} (Copy)`
+      const { data: inserted, error } = await supabase
+        .from('warranty_items')
+        .insert({
+          user_id: userId,
+          receipt_id: w.receipt_id,
+          item_name: clonedName,
+          serial_number: null,
+          warranty_months: Number(w.warranty_months || 0),
+          warranty_expires_at: w.warranty_expires_at,
+          return_window_days: Number(w.return_window_days || 0),
+          return_expires_at: w.return_expires_at,
+          notes: w.notes || null,
+        })
+        .select('id')
+        .single()
+
+      if (error) throw error
+
+      await fetchWarranties()
+      showToast(`Duplicated "${w.item_name}" — add its serial number if needed!`)
+
+      openEditModal({
+        ...w,
+        id: inserted.id,
+        item_name: clonedName,
+        serial_number: null,
+      })
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to duplicate item.'
+      setErrorMsg(message)
+    } finally {
+      setDuplicatingId(null)
     }
   }
 
@@ -2287,11 +2338,26 @@ export default function DashboardPage() {
                         {hasWarranty ? ` • ${w.warranty_months} mo warranty` : ''}
                         {w.serial_number ? ` • S/N: ${w.serial_number}` : ''}
                       </p>
-                      {w.notes && (
-                        <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded px-2.5 py-1 mt-1 inline-block">
-                          Note: {w.notes}
-                        </p>
-                      )}
+                      {w.notes && (() => {
+                        const phone = extractPhoneFromNotes(w.notes)
+                        return (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded px-2.5 py-1 inline-block">
+                              Note: {w.notes}
+                            </p>
+                            {phone && (
+                              <a
+                                href={`tel:${phone.replace(/[^\d+]/g, '')}`}
+                                title={`Call ${phone}`}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded px-2 py-1 transition"
+                              >
+                                <Phone className="w-3 h-3" />
+                                Call {phone}
+                              </a>
+                            )}
+                          </div>
+                        )
+                      })()}
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -2384,6 +2450,15 @@ export default function DashboardPage() {
                           <Eye className="w-4 h-4" />
                         </button>
                       )}
+
+                      <button
+                        onClick={() => handleDuplicateItem(w)}
+                        disabled={duplicatingId === w.id}
+                        title="Duplicate Item (for repeat/bulk units)"
+                        className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border disabled:opacity-50"
+                      >
+                        <Copy className="w-4 h-4" />
+                      </button>
 
                       <button
                         onClick={() => handleDeleteItem(w)}
