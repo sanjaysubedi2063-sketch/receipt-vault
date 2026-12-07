@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server'
+﻿import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { Resend } from 'resend'
 
@@ -149,7 +149,7 @@ export async function GET(req: Request) {
               <tbody>${rowsHtml}</tbody>
             </table>
             <p style="margin-top: 20px;">
-              <a href="https://receipt-vault-liard.vercel.app/dashboard"
+              <a href="https://vault.sanjaysubedi.com.np/dashboard"
                  style="background: #0f172a; color: #ffffff; padding: 10px 18px; border-radius: 6px; text-decoration: none; font-size: 14px;">
                 Open Your Vault
               </a>

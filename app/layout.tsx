@@ -1,4 +1,4 @@
-import type { Metadata, Viewport } from 'next'
+﻿import type { Metadata, Viewport } from 'next'
 import { Inter } from 'next/font/google'
 import { Suspense } from 'react'
 import './globals.css'
@@ -12,7 +12,7 @@ export const viewport: Viewport = {
 }
 
 export const metadata: Metadata = {
-  metadataBase: new URL('https://receipt-vault-liard.vercel.app'),
+  metadataBase: new URL('https://vault.sanjaysubedi.com.np'),
   title: 'Receipt & Warranty Vault | AI Receipt Scanner & Warranty Tracker',
   description:
     'Scan receipts with AI, track warranty expiration dates automatically, get multi-stage email alerts, and export tax-deductible expenses.',
@@ -26,7 +26,7 @@ export const metadata: Metadata = {
     title: 'Receipt & Warranty Vault',
     description:
       'Never lose a receipt or miss a warranty deadline. Snap receipts with AI and export tax-ready bundles.',
-    url: 'https://receipt-vault-liard.vercel.app',
+    url: 'https://vault.sanjaysubedi.com.np',
     siteName: 'Receipt & Warranty Vault',
     type: 'website',
   },

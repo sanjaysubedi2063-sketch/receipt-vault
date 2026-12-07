@@ -808,7 +808,7 @@ export default function DashboardPage() {
       w.serial_number ? `Serial Number: ${w.serial_number}` : '',
       w.receipts?.invoice_number ? `Invoice/Bill No: ${w.receipts.invoice_number}` : '',
       w.notes ? `Service Notes: ${w.notes}` : '',
-      `Vault Link: https://receipt-vault-liard.vercel.app/dashboard`,
+      `Vault Link: https://vault.sanjaysubedi.com.np/dashboard`,
     ].filter(Boolean)
 
     const icsContent = [
