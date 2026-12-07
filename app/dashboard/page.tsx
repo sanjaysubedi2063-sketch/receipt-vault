@@ -122,6 +122,21 @@ interface EditDraft {
   is_tax_deductible: boolean
 }
 
+interface ManualDraft {
+  item_name: string
+  serial_number: string
+  warranty_months: number
+  return_window_days: number
+  notes: string
+  merchant_name: string
+  purchase_date: string
+  total_amount: number
+  currency: string
+  category: string
+  vault_space: VaultSpace
+  is_tax_deductible: boolean
+}
+
 type PeriodFilter = 'all' | 'fy_2083_84' | 'fy_2082_83' | 'ad_2026' | 'ad_2025'
 const WARRANTY_PRESETS = [
   { label: 'Receipt Only', months: 0, returnDays: 0 },
@@ -270,6 +285,10 @@ export default function DashboardPage() {
   const [exportingZip, setExportingZip] = useState(false)
   const [downloadingClaimId, setDownloadingClaimId] = useState<string | null>(null)
   const [sharingItemId, setSharingItemId] = useState<string | null>(null)
+
+  // Manual entry modal state (no receipt file required)
+  const [manualDraft, setManualDraft] = useState<ManualDraft | null>(null)
+  const [savingManual, setSavingManual] = useState(false)
 
   const currentQueueItem = draftQueue[0] || null
   const draft = currentQueueItem?.draft || null
@@ -767,6 +786,86 @@ export default function DashboardPage() {
       setErrorMsg('Could not load receipt file.')
     }
     setLoadingPreview(false)
+  }
+
+  function openManualModal() {
+    const defaultSpace: VaultSpace = spaceFilter === 'business' ? 'business' : 'personal'
+    setManualDraft({
+      item_name: '',
+      serial_number: '',
+      warranty_months: 12,
+      return_window_days: 7,
+      notes: '',
+      merchant_name: '',
+      purchase_date: new Date().toISOString().split('T')[0],
+      total_amount: 0,
+      currency: 'NPR',
+      category: 'Electronics',
+      vault_space: defaultSpace,
+      is_tax_deductible: defaultSpace === 'business',
+    })
+  }
+
+  async function handleSaveManualItem(e: React.FormEvent) {
+    e.preventDefault()
+    if (!manualDraft || !userId) return
+    setSavingManual(true)
+    setErrorMsg('')
+
+    try {
+      const total = Number(manualDraft.total_amount || 0)
+      const { data: receiptRow, error: receiptErr } = await supabase
+        .from('receipts')
+        .insert({
+          user_id: userId,
+          merchant_name: manualDraft.merchant_name.trim() || 'Manual Entry',
+          purchase_date: manualDraft.purchase_date,
+          taxable_amount: total,
+          vat_amount: 0,
+          total_amount: total,
+          currency: manualDraft.currency || 'NPR',
+          category: manualDraft.category.trim() || 'General',
+          vault_space: manualDraft.vault_space,
+          is_tax_deductible: manualDraft.is_tax_deductible,
+          file_path: '',
+        })
+        .select('id')
+        .single()
+
+      if (receiptErr) throw receiptErr
+
+      const expiresAt = calculateExpiryDate(
+        manualDraft.purchase_date,
+        manualDraft.warranty_months
+      )
+      const returnExpiresAt = calculateReturnExpiryDate(
+        manualDraft.purchase_date,
+        manualDraft.return_window_days
+      )
+
+      const { error: itemErr } = await supabase.from('warranty_items').insert({
+        user_id: userId,
+        receipt_id: receiptRow.id,
+        item_name: manualDraft.item_name.trim(),
+        serial_number: manualDraft.serial_number.trim() || null,
+        warranty_months: Number(manualDraft.warranty_months || 0),
+        warranty_expires_at: expiresAt,
+        return_window_days: Number(manualDraft.return_window_days || 0),
+        return_expires_at: returnExpiresAt,
+        notes: manualDraft.notes.trim() || null,
+      })
+
+      if (itemErr) throw itemErr
+
+      setManualDraft(null)
+      await fetchWarranties()
+      showToast('Manual item added to your vault!')
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to save manual item.'
+      setErrorMsg(message)
+    } finally {
+      setSavingManual(false)
+    }
   }
 
   async function handleCopyProofLink(item: WarrantyRow) {
@@ -1503,9 +1602,19 @@ export default function DashboardPage() {
               <Plus className="w-5 h-5 text-emerald-600" />
               Add Receipts or Tax Invoices
             </h2>
-            <span className="text-xs text-slate-400">
-              Auto-compressed for 4x storage • Up to 10 files
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="hidden sm:inline text-xs text-slate-400">
+                Auto-compressed for 4x storage • Up to 10 files
+              </span>
+              <button
+                type="button"
+                onClick={openManualModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Manual Entry (No Receipt)
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
@@ -2208,14 +2317,16 @@ export default function DashboardPage() {
                         </button>
                       )}
 
-                      <button
-                        onClick={() => handleViewReceipt(w.receipts?.file_path, w.item_name)}
-                        disabled={loadingPreview}
-                        title="View Original Receipt"
-                        className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border"
-                      >
-                        <Eye className="w-4 h-4" />
-                      </button>
+                      {w.receipts?.file_path && (
+                        <button
+                          onClick={() => handleViewReceipt(w.receipts?.file_path, w.item_name)}
+                          disabled={loadingPreview}
+                          title="View Original Receipt"
+                          className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
+                      )}
 
                       <button
                         onClick={() => handleDeleteItem(w)}
@@ -2571,6 +2682,263 @@ export default function DashboardPage() {
                 className="bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
               >
                 {updatingItem ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Manual Entry Modal (No Receipt Required) */}
+      {manualDraft && (
+        <div
+          onClick={() => setManualDraft(null)}
+          className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSaveManualItem}
+            className="bg-white rounded-xl max-w-md w-full overflow-hidden shadow-xl max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b">
+              <h3 className="font-semibold text-sm flex items-center gap-2">
+                <Plus className="w-4 h-4 text-emerald-600" />
+                Add Item Manually (No Receipt Required)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setManualDraft(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-sm">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-slate-500">Vault Space:</span>
+                {(['personal', 'business'] as const).map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    onClick={() =>
+                      setManualDraft({
+                        ...manualDraft,
+                        vault_space: sp,
+                        is_tax_deductible: sp === 'business',
+                      })
+                    }
+                    className={`px-3 py-1 rounded-lg text-xs font-medium border capitalize transition ${
+                      manualDraft.vault_space === sp
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {sp}
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-600">Item / Product Name *</label>
+                <input
+                  required
+                  placeholder="e.g. Samsung Microwave, Laptop Battery, Bicycle"
+                  value={manualDraft.item_name}
+                  onChange={(e) =>
+                    setManualDraft({ ...manualDraft, item_name: e.target.value })
+                  }
+                  className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-400 mr-1">
+                    Quick Coverage Presets:
+                  </span>
+                  {WARRANTY_PRESETS.map((preset) => {
+                    const active =
+                      manualDraft.warranty_months === preset.months &&
+                      manualDraft.return_window_days === preset.returnDays
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() =>
+                          setManualDraft({
+                            ...manualDraft,
+                            warranty_months: preset.months,
+                            return_window_days: preset.returnDays,
+                          })
+                        }
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition ${
+                          active
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="text-xs font-medium text-slate-600">Warranty (Mo)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={manualDraft.warranty_months}
+                      onChange={(e) =>
+                        setManualDraft({
+                          ...manualDraft,
+                          warranty_months: Number(e.target.value || 0),
+                        })
+                      }
+                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-600">Return (Days)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={manualDraft.return_window_days}
+                      onChange={(e) =>
+                        setManualDraft({
+                          ...manualDraft,
+                          return_window_days: Number(e.target.value || 0),
+                        })
+                      }
+                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-600">Serial No.</label>
+                    <input
+                      placeholder="Optional"
+                      value={manualDraft.serial_number}
+                      onChange={(e) =>
+                        setManualDraft({ ...manualDraft, serial_number: e.target.value })
+                      }
+                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Store / Seller Name</label>
+                  <input
+                    placeholder="e.g. New Road Electronics"
+                    value={manualDraft.merchant_name}
+                    onChange={(e) =>
+                      setManualDraft({ ...manualDraft, merchant_name: e.target.value })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Category</label>
+                  <input
+                    value={manualDraft.category}
+                    onChange={(e) =>
+                      setManualDraft({ ...manualDraft, category: e.target.value })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {CATEGORY_PRESETS.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setManualDraft({ ...manualDraft, category: cat })}
+                        className={`px-2 py-0.5 rounded text-[10px] font-medium border transition ${
+                          manualDraft.category === cat
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Purchase Date (AD)</label>
+                  <input
+                    type="date"
+                    required
+                    value={manualDraft.purchase_date}
+                    onChange={(e) =>
+                      setManualDraft({ ...manualDraft, purchase_date: e.target.value })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Amount (NPR)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={manualDraft.total_amount}
+                    onChange={(e) =>
+                      setManualDraft({
+                        ...manualDraft,
+                        total_amount: Number(e.target.value || 0),
+                      })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-600">
+                  Service Center / Warranty Notes
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="Optional warranty terms, seller phone, or serial notes..."
+                  value={manualDraft.notes}
+                  onChange={(e) => setManualDraft({ ...manualDraft, notes: e.target.value })}
+                  className="w-full border rounded-lg px-3 py-1.5 mt-1 text-xs"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={manualDraft.is_tax_deductible}
+                  onChange={(e) =>
+                    setManualDraft({ ...manualDraft, is_tax_deductible: e.target.checked })
+                  }
+                  className="rounded border-slate-300"
+                />
+                Mark as business / tax-deductible expense
+              </label>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setManualDraft(null)}
+                className="px-4 py-1.5 rounded-lg text-sm text-slate-600 hover:bg-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingManual}
+                className="bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {savingManual ? 'Saving...' : 'Add to Vault'}
               </button>
             </div>
           </form>
