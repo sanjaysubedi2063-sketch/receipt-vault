@@ -279,6 +279,7 @@ export default function DashboardPage() {
   // Edit saved item modal state
   const [editingItem, setEditingItem] = useState<EditDraft | null>(null)
   const [updatingItem, setUpdatingItem] = useState(false)
+  const [addingSiblingItem, setAddingSiblingItem] = useState(false)
 
   // Inline tax toggle & export loading states
   const [togglingTaxReceiptId, setTogglingTaxReceiptId] = useState<string | null>(null)
@@ -767,6 +768,62 @@ export default function DashboardPage() {
       setErrorMsg(err.message || 'Failed to update item.')
     } finally {
       setUpdatingItem(false)
+    }
+  }
+
+  async function handleAddSiblingItem() {
+    if (!editingItem || !userId) return
+    const newName = window.prompt(
+      `Add another item covered by this same bill (${editingItem.merchant_name}):`
+    )
+    if (!newName || !newName.trim()) return
+
+    setAddingSiblingItem(true)
+    setErrorMsg('')
+
+    try {
+      const expiresAt = calculateExpiryDate(
+        editingItem.purchase_date,
+        editingItem.warranty_months
+      )
+      const returnExpiresAt = calculateReturnExpiryDate(
+        editingItem.purchase_date,
+        editingItem.return_window_days
+      )
+
+      const { data: inserted, error: insertErr } = await supabase
+        .from('warranty_items')
+        .insert({
+          user_id: userId,
+          receipt_id: editingItem.receipt_id,
+          item_name: newName.trim(),
+          serial_number: null,
+          warranty_months: Number(editingItem.warranty_months || 0),
+          warranty_expires_at: expiresAt,
+          return_window_days: Number(editingItem.return_window_days || 0),
+          return_expires_at: returnExpiresAt,
+          notes: null,
+        })
+        .select('id')
+        .single()
+
+      if (insertErr) throw insertErr
+
+      setEditingItem({
+        ...editingItem,
+        id: inserted.id,
+        item_name: newName.trim(),
+        serial_number: '',
+        notes: '',
+      })
+
+      await fetchWarranties()
+      showToast(`Added "${newName.trim()}" to this receipt!`)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to add item to receipt.'
+      setErrorMsg(message)
+    } finally {
+      setAddingSiblingItem(false)
     }
   }
 
@@ -2668,21 +2725,33 @@ export default function DashboardPage() {
               </label>
             </div>
 
-            <div className="px-5 py-3 bg-slate-50 border-t flex justify-end gap-2">
+            <div className="px-5 py-3 bg-slate-50 border-t flex items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => setEditingItem(null)}
-                className="px-4 py-1.5 rounded-lg text-sm text-slate-600 hover:bg-slate-200"
+                onClick={handleAddSiblingItem}
+                disabled={addingSiblingItem || updatingItem}
+                title="Add another product covered under this same receipt"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white text-slate-700 border border-slate-300 hover:bg-slate-100 disabled:opacity-50"
               >
-                Cancel
+                <Layers className="w-3.5 h-3.5 text-emerald-600" />
+                {addingSiblingItem ? 'Adding...' : '+ Add Item to Bill'}
               </button>
-              <button
-                type="submit"
-                disabled={updatingItem}
-                className="bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
-              >
-                {updatingItem ? 'Saving...' : 'Save Changes'}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingItem(null)}
+                  className="px-4 py-1.5 rounded-lg text-sm text-slate-600 hover:bg-slate-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updatingItem}
+                  className="bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {updatingItem ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
             </div>
           </form>
         </div>
