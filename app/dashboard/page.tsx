@@ -26,6 +26,8 @@ import {
   Calendar,
   CalendarPlus,
   FileCheck2,
+  ArrowUpDown,
+  Layers,
 } from 'lucide-react'
 
 interface ExtractedItem {
@@ -47,6 +49,12 @@ interface ParsedReceipt {
   category: string
   is_tax_deductible?: boolean
   items: ExtractedItem[]
+}
+
+interface QueuedDraft {
+  file: File
+  previewUrl: string | null
+  draft: ParsedReceipt
 }
 
 interface WarrantyRow {
@@ -91,6 +99,7 @@ interface EditDraft {
 }
 
 type PeriodFilter = 'all' | 'fy_2083_84' | 'fy_2082_83' | 'ad_2026' | 'ad_2025'
+type SortMode = 'expiring_soon' | 'newest_purchase'
 
 const PERIOD_RANGES: Record<PeriodFilter, { label: string; start?: string; end?: string }> = {
   all: { label: 'All Time' },
@@ -104,25 +113,28 @@ export default function DashboardPage() {
   const supabase = createClient()
   const router = useRouter()
   const cameraInputRef = useRef<HTMLInputElement | null>(null)
+  const multiFileInputRef = useRef<HTMLInputElement | null>(null)
 
   const [userId, setUserId] = useState<string | null>(null)
   const [userEmail, setUserEmail] = useState<string>('')
   const [warranties, setWarranties] = useState<WarrantyRow[]>([])
   const [loadingList, setLoadingList] = useState(true)
 
-  // Search, status & fiscal period filter state
+  // Search, status, sort & fiscal period filter state
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'active' | 'expiring' | 'expired' | 'receipt_only' | 'tax'
   >('all')
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all')
+  const [sortMode, setSortMode] = useState<SortMode>('expiring_soon')
 
-  // Upload & AI extraction state
-  const [file, setFile] = useState<File | null>(null)
-  const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null)
+  // Batch upload & AI extraction queue state
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([])
   const [parsing, setParsing] = useState(false)
+  const [scanProgress, setScanProgress] = useState<{ current: number; total: number } | null>(null)
+  const [draftQueue, setDraftQueue] = useState<QueuedDraft[]>([])
   const [saving, setSaving] = useState(false)
-  const [draft, setDraft] = useState<ParsedReceipt | null>(null)
+  const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState('')
   const [toastMsg, setToastMsg] = useState('')
 
@@ -136,9 +148,15 @@ export default function DashboardPage() {
   const [editingItem, setEditingItem] = useState<EditDraft | null>(null)
   const [updatingItem, setUpdatingItem] = useState(false)
 
-  // Export loading states
+  // Inline tax toggle & export loading states
+  const [togglingTaxReceiptId, setTogglingTaxReceiptId] = useState<string | null>(null)
   const [exportingZip, setExportingZip] = useState(false)
   const [downloadingClaimId, setDownloadingClaimId] = useState<string | null>(null)
+
+  const currentQueueItem = draftQueue[0] || null
+  const draft = currentQueueItem?.draft || null
+  const file = currentQueueItem?.file || null
+  const localPreviewUrl = currentQueueItem?.previewUrl || null
 
   useEffect(() => {
     async function init() {
@@ -159,6 +177,34 @@ export default function DashboardPage() {
   function showToast(msg: string) {
     setToastMsg(msg)
     setTimeout(() => setToastMsg(''), 4000)
+  }
+
+  function clearDraftQueue() {
+    for (const item of draftQueue) {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
+    }
+    setDraftQueue([])
+    setDuplicateWarning(null)
+  }
+
+  function advanceDraftQueue() {
+    setDuplicateWarning(null)
+    setDraftQueue((prev) => {
+      if (prev.length === 0) return []
+      const [first, ...rest] = prev
+      if (first.previewUrl) URL.revokeObjectURL(first.previewUrl)
+      return rest
+    })
+  }
+
+  function updateCurrentDraft(updatedDraft: ParsedReceipt) {
+    setDuplicateWarning(null)
+    setDraftQueue((prev) => {
+      if (prev.length === 0) return prev
+      const copy = [...prev]
+      copy[0] = { ...copy[0], draft: updatedDraft }
+      return copy
+    })
   }
 
   function calculateExpiryDate(purchaseDateStr: string, months: number): string {
@@ -217,92 +263,149 @@ export default function DashboardPage() {
     setLoadingList(false)
   }
 
-  function handleFileSelect(selected: File | null) {
-    setDraft(null)
+  function handleFilesSelect(fileList: FileList | null) {
+    clearDraftQueue()
     setErrorMsg('')
-    if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl)
-    setLocalPreviewUrl(null)
 
-    if (!selected) {
-      setFile(null)
+    if (!fileList || fileList.length === 0) {
+      setSelectedFiles([])
       return
     }
 
     const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf']
-    if (!allowed.includes(selected.type)) {
-      setFile(null)
-      setErrorMsg('Unsupported file format. Please choose a JPG, PNG, WEBP, or PDF.')
-      return
+    const validFiles: File[] = []
+    const rejectedNames: string[] = []
+
+    Array.from(fileList)
+      .slice(0, 10)
+      .forEach((f) => {
+        if (!allowed.includes(f.type) || f.size > 10 * 1024 * 1024) {
+          rejectedNames.push(f.name)
+        } else {
+          validFiles.push(f)
+        }
+      })
+
+    if (fileList.length > 10) {
+      setErrorMsg('Maximum 10 files per batch. Only the first 10 valid files were queued.')
+    } else if (rejectedNames.length > 0) {
+      setErrorMsg(
+        `Skipped unsupported or >10MB file(s): ${rejectedNames.join(', ')}. Supported: JPG, PNG, WEBP, PDF.`
+      )
     }
 
-    if (selected.size > 10 * 1024 * 1024) {
-      setFile(null)
-      setErrorMsg('File is larger than 10 MB. Please choose a smaller file.')
-      return
-    }
-
-    setFile(selected)
-    if (selected.type.startsWith('image/')) {
-      setLocalPreviewUrl(URL.createObjectURL(selected))
-    }
+    setSelectedFiles(validFiles)
   }
 
-  async function handleAnalyzeReceipt() {
-    if (!file) return
+  async function handleAnalyzeReceipts() {
+    if (selectedFiles.length === 0) return
     setParsing(true)
     setErrorMsg('')
-    setDraft(null)
+    clearDraftQueue()
+
+    const parsedBatch: QueuedDraft[] = []
+    const failedFiles: string[] = []
 
     try {
-      const formData = new FormData()
-      formData.append('file', file)
+      for (let i = 0; i < selectedFiles.length; i++) {
+        const currentFile = selectedFiles[i]
+        setScanProgress({ current: i + 1, total: selectedFiles.length })
 
-      const res = await fetch('/api/parse-receipt', {
-        method: 'POST',
-        body: formData,
-      })
+        try {
+          const formData = new FormData()
+          formData.append('file', currentFile)
 
-      const data = await res.json()
-      if (res.status === 401) {
-        router.push('/login')
-        return
+          const res = await fetch('/api/parse-receipt', {
+            method: 'POST',
+            body: formData,
+          })
+
+          const data = await res.json()
+          if (res.status === 401) {
+            router.push('/login')
+            return
+          }
+          if (!res.ok) throw new Error(data.error || 'Failed to parse receipt')
+
+          const total = Number(data.total_amount || 0)
+          const vat = Number(data.vat_amount || 0)
+          const taxable =
+            data.taxable_amount !== undefined && data.taxable_amount !== null
+              ? Number(data.taxable_amount)
+              : Math.max(0, Number((total - vat).toFixed(2)))
+
+          const previewUrl = currentFile.type.startsWith('image/')
+            ? URL.createObjectURL(currentFile)
+            : null
+
+          parsedBatch.push({
+            file: currentFile,
+            previewUrl,
+            draft: {
+              ...data,
+              seller_pan_vat: data.seller_pan_vat || '',
+              invoice_number: data.invoice_number || '',
+              taxable_amount: taxable,
+              vat_amount: vat,
+              is_tax_deductible: Boolean(data.seller_pan_vat || vat > 0),
+              items: (data.items || []).map((item: ExtractedItem) => ({
+                ...item,
+                notes: '',
+              })),
+            },
+          })
+        } catch {
+          failedFiles.push(currentFile.name)
+        }
       }
-      if (!res.ok) throw new Error(data.error || 'Failed to parse receipt')
 
-      const total = Number(data.total_amount || 0)
-      const vat = Number(data.vat_amount || 0)
-      const taxable =
-        data.taxable_amount !== undefined && data.taxable_amount !== null
-          ? Number(data.taxable_amount)
-          : Math.max(0, Number((total - vat).toFixed(2)))
+      setDraftQueue(parsedBatch)
+      setSelectedFiles([])
+      if (multiFileInputRef.current) multiFileInputRef.current.value = ''
 
-      setDraft({
-        ...data,
-        seller_pan_vat: data.seller_pan_vat || '',
-        invoice_number: data.invoice_number || '',
-        taxable_amount: taxable,
-        vat_amount: vat,
-        is_tax_deductible: Boolean(data.seller_pan_vat || vat > 0),
-        items: (data.items || []).map((item: ExtractedItem) => ({
-          ...item,
-          notes: '',
-        })),
-      })
-    } catch (err: any) {
-      setErrorMsg(err.message)
+      if (failedFiles.length > 0) {
+        setErrorMsg(`Could not scan: ${failedFiles.join(', ')}.`)
+      }
     } finally {
       setParsing(false)
+      setScanProgress(null)
     }
   }
 
-  async function handleSaveReceipt() {
+  function findPotentialDuplicate(candidate: ParsedReceipt): WarrantyRow | undefined {
+    const normMerchant = candidate.merchant_name.trim().toLowerCase()
+    const normDate = candidate.purchase_date.trim()
+    const normTotal = Number(candidate.total_amount || 0)
+
+    return warranties.find((w) => {
+      if (!w.receipts) return false
+      const sameMerchant = w.receipts.merchant_name.trim().toLowerCase() === normMerchant
+      const sameDate = w.receipts.purchase_date === normDate
+      const sameTotal = Math.abs(Number(w.receipts.total_amount || 0) - normTotal) < 0.01
+      return sameMerchant && sameDate && sameTotal
+    })
+  }
+
+  async function handleSaveReceipt(forceSave = false) {
     if (!draft || !file || !userId) return
+
+    if (!forceSave) {
+      const dup = findPotentialDuplicate(draft)
+      if (dup) {
+        setDuplicateWarning(
+          `Possible duplicate: "${dup.receipts?.merchant_name}" on ${dup.receipts?.purchase_date} for ${dup.receipts?.currency} ${dup.receipts?.total_amount} is already in your vault.`
+        )
+        return
+      }
+    }
+
     setSaving(true)
     setErrorMsg('')
+    setDuplicateWarning(null)
 
     try {
       const fileExt = file.name.split('.').pop() || 'jpg'
-      const filePath = `${userId}/${Date.now()}.${fileExt}`
+      const filePath = `${userId}/${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${fileExt}`
 
       const { error: uploadError } = await supabase.storage
         .from('receipts')
@@ -350,18 +453,47 @@ export default function DashboardPage() {
 
       if (itemsError) throw itemsError
 
-      setDraft(null)
-      setFile(null)
-      if (localPreviewUrl) {
-        URL.revokeObjectURL(localPreviewUrl)
-        setLocalPreviewUrl(null)
-      }
+      const remainingInBatch = draftQueue.length - 1
+      advanceDraftQueue()
       await fetchWarranties()
-      showToast('Saved to your vault!')
+      showToast(
+        remainingInBatch > 0
+          ? `Saved! ${remainingInBatch} more receipt${remainingInBatch === 1 ? '' : 's'} left to review.`
+          : 'Saved to your vault!'
+      )
     } catch (err: any) {
       setErrorMsg(err.message)
     } finally {
       setSaving(false)
+    }
+  }
+
+  // 1-Click Inline Tax-Deductible Toggle directly on a vault card
+  async function handleToggleTaxStatus(w: WarrantyRow) {
+    if (!w.receipts || togglingTaxReceiptId) return
+    const nextValue = !w.receipts.is_tax_deductible
+    setTogglingTaxReceiptId(w.receipt_id)
+
+    try {
+      const { error } = await supabase
+        .from('receipts')
+        .update({ is_tax_deductible: nextValue })
+        .eq('id', w.receipt_id)
+
+      if (error) throw error
+
+      setWarranties((prev) =>
+        prev.map((row) =>
+          row.receipt_id === w.receipt_id && row.receipts
+            ? { ...row, receipts: { ...row.receipts, is_tax_deductible: nextValue } }
+            : row
+        )
+      )
+      showToast(nextValue ? 'Marked as Tax Deductible' : 'Removed Tax Deductible flag')
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not update tax status.')
+    } finally {
+      setTogglingTaxReceiptId(null)
     }
   }
 
@@ -741,27 +873,36 @@ export default function DashboardPage() {
   const taxRows = periodWarranties.filter((w) => w.receipts?.is_tax_deductible)
   const reclaimableVatSummary = formatCurrencyTotals(taxRows, 'vat_amount')
 
-  // Filter & search logic
-  const filteredWarranties = periodWarranties.filter((w) => {
-    const daysLeft = getDaysRemaining(w.warranty_expires_at)
-    const hasWarranty = w.warranty_months > 0
-    const q = searchQuery.toLowerCase()
-    const matchesSearch =
-      w.item_name.toLowerCase().includes(q) ||
-      (w.receipts?.merchant_name || '').toLowerCase().includes(q) ||
-      (w.serial_number || '').toLowerCase().includes(q) ||
-      (w.notes || '').toLowerCase().includes(q) ||
-      (w.receipts?.seller_pan_vat || '').toLowerCase().includes(q) ||
-      (w.receipts?.invoice_number || '').toLowerCase().includes(q)
+  // Filter, search & sort logic
+  const filteredWarranties = periodWarranties
+    .filter((w) => {
+      const daysLeft = getDaysRemaining(w.warranty_expires_at)
+      const hasWarranty = w.warranty_months > 0
+      const q = searchQuery.toLowerCase()
+      const matchesSearch =
+        w.item_name.toLowerCase().includes(q) ||
+        (w.receipts?.merchant_name || '').toLowerCase().includes(q) ||
+        (w.serial_number || '').toLowerCase().includes(q) ||
+        (w.notes || '').toLowerCase().includes(q) ||
+        (w.receipts?.seller_pan_vat || '').toLowerCase().includes(q) ||
+        (w.receipts?.invoice_number || '').toLowerCase().includes(q)
 
-    if (!matchesSearch) return false
-    if (statusFilter === 'active') return hasWarranty && daysLeft > 30
-    if (statusFilter === 'expiring') return hasWarranty && daysLeft >= 0 && daysLeft <= 30
-    if (statusFilter === 'expired') return hasWarranty && daysLeft < 0
-    if (statusFilter === 'receipt_only') return !hasWarranty
-    if (statusFilter === 'tax') return Boolean(w.receipts?.is_tax_deductible)
-    return true
-  })
+      if (!matchesSearch) return false
+      if (statusFilter === 'active') return hasWarranty && daysLeft > 30
+      if (statusFilter === 'expiring') return hasWarranty && daysLeft >= 0 && daysLeft <= 30
+      if (statusFilter === 'expired') return hasWarranty && daysLeft < 0
+      if (statusFilter === 'receipt_only') return !hasWarranty
+      if (statusFilter === 'tax') return Boolean(w.receipts?.is_tax_deductible)
+      return true
+    })
+    .sort((a, b) => {
+      if (sortMode === 'newest_purchase') {
+        const dateA = a.receipts?.purchase_date || ''
+        const dateB = b.receipts?.purchase_date || ''
+        return dateB.localeCompare(dateA)
+      }
+      return a.warranty_expires_at.localeCompare(b.warranty_expires_at)
+    })
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -866,21 +1007,25 @@ export default function DashboardPage() {
           </div>
         </section>
 
-        {/* Upload Card */}
+        {/* Upload Card (Supports Single or Batch Multi-Receipt Scan) */}
         <section className="bg-white rounded-xl border p-6 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between flex-wrap gap-2">
             <h2 className="text-lg font-semibold flex items-center gap-2">
               <Plus className="w-5 h-5 text-emerald-600" />
-              Add New Receipt or Tax Invoice
+              Add Receipts or Tax Invoices
             </h2>
-            <span className="text-xs text-slate-400">JPG, PNG, WEBP, or PDF (Max 10MB)</span>
+            <span className="text-xs text-slate-400">
+              Select 1 or up to 10 files • JPG, PNG, WEBP, PDF
+            </span>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
             <input
+              ref={multiFileInputRef}
               type="file"
+              multiple
               accept="image/*,application/pdf"
-              onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
+              onChange={(e) => handleFilesSelect(e.target.files)}
               className="block w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200"
             />
 
@@ -890,7 +1035,7 @@ export default function DashboardPage() {
               type="file"
               accept="image/*"
               capture="environment"
-              onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
+              onChange={(e) => handleFilesSelect(e.target.files)}
               className="hidden"
             />
 
@@ -905,8 +1050,8 @@ export default function DashboardPage() {
               </button>
 
               <button
-                onClick={handleAnalyzeReceipt}
-                disabled={!file || parsing}
+                onClick={handleAnalyzeReceipts}
+                disabled={selectedFiles.length === 0 || parsing}
                 className="bg-slate-900 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-2"
               >
                 {parsing ? (
@@ -914,14 +1059,24 @@ export default function DashboardPage() {
                 ) : (
                   <Upload className="w-4 h-4" />
                 )}
-                {parsing ? 'Scanning...' : 'Scan Receipt'}
+                {parsing && scanProgress
+                  ? `Scanning ${scanProgress.current}/${scanProgress.total}...`
+                  : selectedFiles.length > 1
+                    ? `Scan ${selectedFiles.length} Receipts`
+                    : 'Scan Receipt'}
               </button>
             </div>
           </div>
 
-          {file && !draft && (
-            <p className="text-xs text-slate-500">
-              Selected: <span className="font-medium text-slate-700">{file.name}</span>
+          {selectedFiles.length > 0 && draftQueue.length === 0 && (
+            <p className="text-xs text-slate-500 flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-emerald-600" />
+              <span>
+                Queued {selectedFiles.length} file{selectedFiles.length === 1 ? '' : 's'}:{' '}
+                <span className="font-medium text-slate-700">
+                  {selectedFiles.map((f) => f.name).join(', ')}
+                </span>
+              </span>
             </p>
           )}
 
@@ -931,257 +1086,310 @@ export default function DashboardPage() {
             </p>
           )}
 
-          {/* Review Extracted Data Before Saving */}
+          {/* Review Extracted Data Before Saving (Steps through batch queue) */}
           {draft && (
-            <div className="border-t pt-5 grid grid-cols-1 md:grid-cols-3 gap-6">
-              {/* Side-by-side Document Preview */}
-              <div className="bg-slate-100 rounded-lg border p-3 flex items-center justify-center max-h-72 overflow-hidden">
-                {localPreviewUrl ? (
-                  <img
-                    src={localPreviewUrl}
-                    alt="Receipt preview"
-                    className="max-h-64 w-auto rounded object-contain"
-                  />
-                ) : (
-                  <div className="text-center text-slate-500 space-y-1">
-                    <FileText className="w-10 h-10 mx-auto text-slate-400" />
-                    <p className="text-xs font-medium">{file?.name}</p>
-                  </div>
-                )}
-              </div>
+            <div className="border-t pt-5 space-y-4">
+              {draftQueue.length > 1 && (
+                <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-3.5 py-2 rounded-lg text-xs font-medium flex items-center justify-between">
+                  <span>
+                    Batch Review: {draftQueue.length} receipts remaining in queue ({file?.name})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearDraftQueue}
+                    className="text-emerald-700 hover:underline"
+                  >
+                    Discard All
+                  </button>
+                </div>
+              )}
 
-              {/* Editable Form Fields */}
-              <div className="md:col-span-2 space-y-4">
-                <h3 className="font-medium text-xs text-slate-500 uppercase tracking-wider">
-                  Verify Extracted Details & Tax Info
-                </h3>
+              {duplicateWarning && (
+                <div className="bg-amber-50 border border-amber-300 text-amber-900 px-4 py-3 rounded-lg text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>{duplicateWarning}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveReceipt(true)}
+                    disabled={saving}
+                    className="bg-amber-700 text-white px-3 py-1.5 rounded-md font-medium hover:bg-amber-800 shrink-0"
+                  >
+                    Save Anyway
+                  </button>
+                </div>
+              )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="sm:col-span-2">
-                    <label className="text-xs text-slate-500">Store / Seller Name</label>
-                    <input
-                      value={draft.merchant_name}
-                      onChange={(e) => setDraft({ ...draft, merchant_name: e.target.value })}
-                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                {/* Side-by-side Document Preview */}
+                <div className="bg-slate-100 rounded-lg border p-3 flex items-center justify-center max-h-72 overflow-hidden">
+                  {localPreviewUrl ? (
+                    <img
+                      src={localPreviewUrl}
+                      alt="Receipt preview"
+                      className="max-h-64 w-auto rounded object-contain"
                     />
+                  ) : (
+                    <div className="text-center text-slate-500 space-y-1">
+                      <FileText className="w-10 h-10 mx-auto text-slate-400" />
+                      <p className="text-xs font-medium">{file?.name}</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Editable Form Fields */}
+                <div className="md:col-span-2 space-y-4">
+                  <h3 className="font-medium text-xs text-slate-500 uppercase tracking-wider">
+                    Verify Extracted Details & Tax Info
+                  </h3>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="text-xs text-slate-500">Store / Seller Name</label>
+                      <input
+                        value={draft.merchant_name}
+                        onChange={(e) =>
+                          updateCurrentDraft({ ...draft, merchant_name: e.target.value })
+                        }
+                        className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500">
+                        Seller PAN / VAT No. (9 digits)
+                      </label>
+                      <input
+                        placeholder="e.g. 601234567"
+                        value={draft.seller_pan_vat || ''}
+                        onChange={(e) =>
+                          updateCurrentDraft({ ...draft, seller_pan_vat: e.target.value })
+                        }
+                        className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500">Invoice / Bill No.</label>
+                      <input
+                        placeholder="e.g. TI-2083-0041"
+                        value={draft.invoice_number || ''}
+                        onChange={(e) =>
+                          updateCurrentDraft({ ...draft, invoice_number: e.target.value })
+                        }
+                        className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500">Purchase Date (AD)</label>
+                      <input
+                        type="date"
+                        value={draft.purchase_date}
+                        onChange={(e) =>
+                          updateCurrentDraft({ ...draft, purchase_date: e.target.value })
+                        }
+                        className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500">
+                        Taxable Subtotal ({draft.currency || 'NPR'})
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        placeholder="0"
+                        value={draft.taxable_amount === 0 ? '' : draft.taxable_amount ?? ''}
+                        onChange={(e) => {
+                          const taxable = e.target.value === '' ? 0 : Number(e.target.value)
+                          const vat = Number(draft.vat_amount || 0)
+                          updateCurrentDraft({
+                            ...draft,
+                            taxable_amount: taxable,
+                            total_amount: Number((taxable + vat).toFixed(2)),
+                          })
+                        }}
+                        className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs text-slate-500">
+                          VAT Amount ({draft.currency || 'NPR'})
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const taxable = Number(draft.taxable_amount || 0)
+                            const vat13 = Number((taxable * 0.13).toFixed(2))
+                            updateCurrentDraft({
+                              ...draft,
+                              vat_amount: vat13,
+                              total_amount: Number((taxable + vat13).toFixed(2)),
+                            })
+                          }}
+                          className="text-[11px] text-blue-600 hover:underline font-medium"
+                        >
+                          Calc 13%
+                        </button>
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        placeholder="0"
+                        value={draft.vat_amount === 0 ? '' : draft.vat_amount ?? ''}
+                        onChange={(e) => {
+                          const vat = e.target.value === '' ? 0 : Number(e.target.value)
+                          const taxable = Number(draft.taxable_amount || 0)
+                          updateCurrentDraft({
+                            ...draft,
+                            vat_amount: vat,
+                            total_amount: Number((taxable + vat).toFixed(2)),
+                          })
+                        }}
+                        className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500">
+                        Grand Total ({draft.currency || 'NPR'})
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        placeholder="0"
+                        value={draft.total_amount === 0 ? '' : draft.total_amount}
+                        onChange={(e) => {
+                          const raw = e.target.value
+                          updateCurrentDraft({
+                            ...draft,
+                            total_amount: raw === '' ? 0 : Number(raw),
+                          })
+                        }}
+                        className="w-full border rounded-lg px-3 py-1.5 text-sm font-semibold"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="text-xs text-slate-500">Seller PAN / VAT No. (9 digits)</label>
-                    <input
-                      placeholder="e.g. 601234567"
-                      value={draft.seller_pan_vat || ''}
-                      onChange={(e) => setDraft({ ...draft, seller_pan_vat: e.target.value })}
-                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-slate-500">Invoice / Bill No.</label>
-                    <input
-                      placeholder="e.g. TI-2083-0041"
-                      value={draft.invoice_number || ''}
-                      onChange={(e) => setDraft({ ...draft, invoice_number: e.target.value })}
-                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-slate-500">Purchase Date (AD)</label>
-                    <input
-                      type="date"
-                      value={draft.purchase_date}
-                      onChange={(e) => setDraft({ ...draft, purchase_date: e.target.value })}
-                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-slate-500">
-                      Taxable Subtotal ({draft.currency || 'NPR'})
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      placeholder="0"
-                      value={draft.taxable_amount === 0 ? '' : draft.taxable_amount ?? ''}
-                      onChange={(e) => {
-                        const taxable = e.target.value === '' ? 0 : Number(e.target.value)
-                        const vat = Number(draft.vat_amount || 0)
-                        setDraft({
-                          ...draft,
-                          taxable_amount: taxable,
-                          total_amount: Number((taxable + vat).toFixed(2)),
-                        })
-                      }}
-                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div>
+
+                  <div className="space-y-2.5">
                     <div className="flex items-center justify-between">
                       <label className="text-xs text-slate-500">
-                        VAT Amount ({draft.currency || 'NPR'})
+                        Detected Items, Warranty Months (0 = Receipt Only) & Service Notes
                       </label>
                       <button
                         type="button"
-                        onClick={() => {
-                          const taxable = Number(draft.taxable_amount || 0)
-                          const vat13 = Number((taxable * 0.13).toFixed(2))
-                          setDraft({
+                        onClick={() =>
+                          updateCurrentDraft({
                             ...draft,
-                            vat_amount: vat13,
-                            total_amount: Number((taxable + vat13).toFixed(2)),
+                            items: [
+                              ...draft.items,
+                              { item_name: '', estimated_warranty_months: 12, notes: '' },
+                            ],
                           })
-                        }}
-                        className="text-[11px] text-blue-600 hover:underline font-medium"
+                        }
+                        className="text-xs text-emerald-600 hover:text-emerald-700 font-medium"
                       >
-                        Calc 13%
+                        + Add Item
                       </button>
                     </div>
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      placeholder="0"
-                      value={draft.vat_amount === 0 ? '' : draft.vat_amount ?? ''}
-                      onChange={(e) => {
-                        const vat = e.target.value === '' ? 0 : Number(e.target.value)
-                        const taxable = Number(draft.taxable_amount || 0)
-                        setDraft({
-                          ...draft,
-                          vat_amount: vat,
-                          total_amount: Number((taxable + vat).toFixed(2)),
-                        })
-                      }}
-                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-slate-500">
-                      Grand Total ({draft.currency || 'NPR'})
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      placeholder="0"
-                      value={draft.total_amount === 0 ? '' : draft.total_amount}
-                      onChange={(e) => {
-                        const raw = e.target.value
-                        setDraft({ ...draft, total_amount: raw === '' ? 0 : Number(raw) })
-                      }}
-                      className="w-full border rounded-lg px-3 py-1.5 text-sm font-semibold"
-                    />
-                  </div>
-                </div>
 
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs text-slate-500">
-                      Detected Items, Warranty Months (0 = Receipt Only) & Service Notes
-                    </label>
+                    {draft.items.map((item, idx) => (
+                      <div key={idx} className="space-y-1.5 bg-slate-50 p-2.5 rounded-lg border">
+                        <div className="flex gap-2 items-center">
+                          <input
+                            placeholder="Item name"
+                            value={item.item_name}
+                            onChange={(e) => {
+                              const updated = [...draft.items]
+                              updated[idx] = { ...updated[idx], item_name: e.target.value }
+                              updateCurrentDraft({ ...draft, items: updated })
+                            }}
+                            className="flex-1 bg-white border rounded-lg px-3 py-1.5 text-sm"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            placeholder="0"
+                            title="Warranty Months"
+                            value={
+                              item.estimated_warranty_months === 0
+                                ? ''
+                                : item.estimated_warranty_months
+                            }
+                            onChange={(e) => {
+                              const raw = e.target.value
+                              const updated = [...draft.items]
+                              updated[idx] = {
+                                ...updated[idx],
+                                estimated_warranty_months: raw === '' ? 0 : Number(raw),
+                              }
+                              updateCurrentDraft({ ...draft, items: updated })
+                            }}
+                            className="w-20 bg-white border rounded-lg px-3 py-1.5 text-sm"
+                          />
+                          {draft.items.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCurrentDraft({
+                                  ...draft,
+                                  items: draft.items.filter((_, i) => i !== idx),
+                                })
+                              }
+                              className="p-1.5 text-slate-400 hover:text-red-600"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          placeholder="Optional service center phone, claim terms, or notes..."
+                          value={item.notes || ''}
+                          onChange={(e) => {
+                            const updated = [...draft.items]
+                            updated[idx] = { ...updated[idx], notes: e.target.value }
+                            updateCurrentDraft({ ...draft, items: updated })
+                          }}
+                          className="w-full bg-white border rounded-lg px-3 py-1 text-xs text-slate-600"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.is_tax_deductible)}
+                      onChange={(e) =>
+                        updateCurrentDraft({ ...draft, is_tax_deductible: e.target.checked })
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    Mark as business / PAN-VAT tax-deductible expense
+                  </label>
+
+                  <div className="flex gap-2 flex-wrap">
+                    <button
+                      onClick={() => handleSaveReceipt(false)}
+                      disabled={saving}
+                      className="bg-emerald-600 text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {saving
+                        ? 'Saving to Vault...'
+                        : draftQueue.length > 1
+                          ? 'Save & Next Receipt'
+                          : 'Confirm & Save to Vault'}
+                    </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setDraft({
-                          ...draft,
-                          items: [
-                            ...draft.items,
-                            { item_name: '', estimated_warranty_months: 12, notes: '' },
-                          ],
-                        })
-                      }
-                      className="text-xs text-emerald-600 hover:text-emerald-700 font-medium"
+                      onClick={advanceDraftQueue}
+                      className="px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100"
                     >
-                      + Add Item
+                      {draftQueue.length > 1 ? 'Skip This One' : 'Cancel'}
                     </button>
                   </div>
-
-                  {draft.items.map((item, idx) => (
-                    <div key={idx} className="space-y-1.5 bg-slate-50 p-2.5 rounded-lg border">
-                      <div className="flex gap-2 items-center">
-                        <input
-                          placeholder="Item name"
-                          value={item.item_name}
-                          onChange={(e) => {
-                            const updated = [...draft.items]
-                            updated[idx].item_name = e.target.value
-                            setDraft({ ...draft, items: updated })
-                          }}
-                          className="flex-1 bg-white border rounded-lg px-3 py-1.5 text-sm"
-                        />
-                        <input
-                          type="number"
-                          min={0}
-                          placeholder="0"
-                          title="Warranty Months"
-                          value={
-                            item.estimated_warranty_months === 0
-                              ? ''
-                              : item.estimated_warranty_months
-                          }
-                          onChange={(e) => {
-                            const raw = e.target.value
-                            const updated = [...draft.items]
-                            updated[idx].estimated_warranty_months = raw === '' ? 0 : Number(raw)
-                            setDraft({ ...draft, items: updated })
-                          }}
-                          className="w-20 bg-white border rounded-lg px-3 py-1.5 text-sm"
-                        />
-                        {draft.items.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDraft({
-                                ...draft,
-                                items: draft.items.filter((_, i) => i !== idx),
-                              })
-                            }
-                            className="p-1.5 text-slate-400 hover:text-red-600"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                      <input
-                        placeholder="Optional service center phone, claim terms, or notes..."
-                        value={item.notes || ''}
-                        onChange={(e) => {
-                          const updated = [...draft.items]
-                          updated[idx].notes = e.target.value
-                          setDraft({ ...draft, items: updated })
-                        }}
-                        className="w-full bg-white border rounded-lg px-3 py-1 text-xs text-slate-600"
-                      />
-                    </div>
-                  ))}
-                </div>
-
-                <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(draft.is_tax_deductible)}
-                    onChange={(e) => setDraft({ ...draft, is_tax_deductible: e.target.checked })}
-                    className="rounded border-slate-300"
-                  />
-                  Mark as business / PAN-VAT tax-deductible expense
-                </label>
-
-                <div className="flex gap-2">
-                  <button
-                    onClick={handleSaveReceipt}
-                    disabled={saving}
-                    className="bg-emerald-600 text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
-                  >
-                    {saving ? 'Saving to Vault...' : 'Confirm & Save to Vault'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDraft(null)
-                      setFile(null)
-                    }}
-                    className="px-4 py-2 rounded-lg text-sm text-slate-600 hover:bg-slate-100"
-                  >
-                    Cancel
-                  </button>
                 </div>
               </div>
             </div>
@@ -1195,15 +1403,29 @@ export default function DashboardPage() {
               Your Protected Vault ({filteredWarranties.length})
             </h2>
 
-            <div className="relative w-full sm:w-72">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                placeholder="Search item, store, PAN, or serial..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-white border rounded-lg pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
-              />
+            <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:w-64">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  placeholder="Search item, store, PAN, serial..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full bg-white border rounded-lg pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 bg-white border rounded-lg px-2.5 py-1.5 text-xs">
+                <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
+                <select
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as SortMode)}
+                  className="bg-transparent font-medium text-slate-700 focus:outline-none"
+                >
+                  <option value="expiring_soon">Expiring Soonest</option>
+                  <option value="newest_purchase">Newest Purchase</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -1244,6 +1466,7 @@ export default function DashboardPage() {
                 const daysLeft = getDaysRemaining(w.warranty_expires_at)
                 const isExpired = hasWarranty && daysLeft < 0
                 const isExpiringSoon = hasWarranty && daysLeft >= 0 && daysLeft <= 30
+                const isTax = Boolean(w.receipts?.is_tax_deductible)
 
                 return (
                   <div
@@ -1253,11 +1476,19 @@ export default function DashboardPage() {
                     <div className="space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-semibold text-slate-900">{w.item_name}</h3>
-                        {w.receipts?.is_tax_deductible && (
-                          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
-                            Tax Deductible
-                          </span>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleToggleTaxStatus(w)}
+                          disabled={togglingTaxReceiptId === w.receipt_id}
+                          title="Click to toggle Tax-Deductible status"
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium border transition ${
+                            isTax
+                              ? 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
+                              : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100 hover:text-slate-800'
+                          }`}
+                        >
+                          {isTax ? 'Tax Deductible' : '+ Tax'}
+                        </button>
                         {w.receipts?.seller_pan_vat && (
                           <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
                             PAN/VAT: {w.receipts.seller_pan_vat}
