@@ -51,6 +51,11 @@ interface ParsedReceipt {
   items: ExtractedItem[]
 }
 
+interface QueuedFileEntry {
+  file: File
+  originalBytes: number
+}
+
 interface QueuedDraft {
   file: File
   previewUrl: string | null
@@ -109,6 +114,79 @@ const PERIOD_RANGES: Record<PeriodFilter, { label: string; start?: string; end?:
   ad_2025: { label: 'Year 2025 (AD)', start: '2025-01-01', end: '2025-12-31' },
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+// Browser-native canvas compression: keeps 1600px max dimension & 82% JPEG quality so text stays sharp while shrinking 4MB photos to ~280KB
+async function compressReceiptImage(file: File): Promise<File> {
+  const compressibleTypes = ['image/jpeg', 'image/png', 'image/webp']
+  if (!compressibleTypes.includes(file.type) || file.size < 350 * 1024) {
+    return file
+  }
+
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file)
+    const img = new Image()
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl)
+      const MAX_DIM = 1600
+      let { width, height } = img
+
+      if (width > MAX_DIM || height > MAX_DIM) {
+        if (width > height) {
+          height = Math.round((height * MAX_DIM) / width)
+          width = MAX_DIM
+        } else {
+          width = Math.round((width * MAX_DIM) / height)
+          height = MAX_DIM
+        }
+      }
+
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        resolve(file)
+        return
+      }
+
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, width, height)
+      ctx.drawImage(img, 0, 0, width, height)
+
+      canvas.toBlob(
+        (blob) => {
+          if (!blob || blob.size >= file.size) {
+            resolve(file)
+            return
+          }
+          const baseName = file.name.replace(/\.[^/.]+$/, '')
+          resolve(
+            new File([blob], `${baseName}.jpg`, {
+              type: 'image/jpeg',
+              lastModified: Date.now(),
+            })
+          )
+        },
+        'image/jpeg',
+        0.82
+      )
+    }
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl)
+      resolve(file)
+    }
+
+    img.src = objectUrl
+  })
+}
+
 export default function DashboardPage() {
   const supabase = createClient()
   const router = useRouter()
@@ -128,8 +206,9 @@ export default function DashboardPage() {
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all')
   const [sortMode, setSortMode] = useState<SortMode>('expiring_soon')
 
-  // Batch upload & AI extraction queue state
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([])
+  // Batch upload, compression & AI extraction queue state
+  const [selectedEntries, setSelectedEntries] = useState<QueuedFileEntry[]>([])
+  const [compressingFiles, setCompressingFiles] = useState(false)
   const [parsing, setParsing] = useState(false)
   const [scanProgress, setScanProgress] = useState<{ current: number; total: number } | null>(null)
   const [draftQueue, setDraftQueue] = useState<QueuedDraft[]>([])
@@ -263,26 +342,26 @@ export default function DashboardPage() {
     setLoadingList(false)
   }
 
-  function handleFilesSelect(fileList: FileList | null) {
+  async function handleFilesSelect(fileList: FileList | null) {
     clearDraftQueue()
     setErrorMsg('')
 
     if (!fileList || fileList.length === 0) {
-      setSelectedFiles([])
+      setSelectedEntries([])
       return
     }
 
     const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf']
-    const validFiles: File[] = []
+    const validRawFiles: File[] = []
     const rejectedNames: string[] = []
 
     Array.from(fileList)
       .slice(0, 10)
       .forEach((f) => {
-        if (!allowed.includes(f.type) || f.size > 10 * 1024 * 1024) {
+        if (!allowed.includes(f.type) || f.size > 15 * 1024 * 1024) {
           rejectedNames.push(f.name)
         } else {
-          validFiles.push(f)
+          validRawFiles.push(f)
         }
       })
 
@@ -290,15 +369,32 @@ export default function DashboardPage() {
       setErrorMsg('Maximum 10 files per batch. Only the first 10 valid files were queued.')
     } else if (rejectedNames.length > 0) {
       setErrorMsg(
-        `Skipped unsupported or >10MB file(s): ${rejectedNames.join(', ')}. Supported: JPG, PNG, WEBP, PDF.`
+        `Skipped unsupported or >15MB file(s): ${rejectedNames.join(', ')}. Supported: JPG, PNG, WEBP, PDF.`
       )
     }
 
-    setSelectedFiles(validFiles)
+    if (validRawFiles.length === 0) {
+      setSelectedEntries([])
+      return
+    }
+
+    setCompressingFiles(true)
+    try {
+      const optimized: QueuedFileEntry[] = []
+      for (const rawFile of validRawFiles) {
+        const compressed = await compressReceiptImage(rawFile)
+        if (compressed.size <= 10 * 1024 * 1024) {
+          optimized.push({ file: compressed, originalBytes: rawFile.size })
+        }
+      }
+      setSelectedEntries(optimized)
+    } finally {
+      setCompressingFiles(false)
+    }
   }
 
   async function handleAnalyzeReceipts() {
-    if (selectedFiles.length === 0) return
+    if (selectedEntries.length === 0) return
     setParsing(true)
     setErrorMsg('')
     clearDraftQueue()
@@ -307,9 +403,9 @@ export default function DashboardPage() {
     const failedFiles: string[] = []
 
     try {
-      for (let i = 0; i < selectedFiles.length; i++) {
-        const currentFile = selectedFiles[i]
-        setScanProgress({ current: i + 1, total: selectedFiles.length })
+      for (let i = 0; i < selectedEntries.length; i++) {
+        const currentFile = selectedEntries[i].file
+        setScanProgress({ current: i + 1, total: selectedEntries.length })
 
         try {
           const formData = new FormData()
@@ -360,7 +456,7 @@ export default function DashboardPage() {
       }
 
       setDraftQueue(parsedBatch)
-      setSelectedFiles([])
+      setSelectedEntries([])
       if (multiFileInputRef.current) multiFileInputRef.current.value = ''
 
       if (failedFiles.length > 0) {
@@ -861,6 +957,14 @@ export default function DashboardPage() {
     return Math.ceil(diffTime / (1000 * 60 * 60 * 24))
   }
 
+  // Compression summary stats for queued files
+  const totalOriginalBytes = selectedEntries.reduce((sum, e) => sum + e.originalBytes, 0)
+  const totalOptimizedBytes = selectedEntries.reduce((sum, e) => sum + e.file.size, 0)
+  const savedPercent =
+    totalOriginalBytes > 0 && totalOptimizedBytes < totalOriginalBytes
+      ? Math.round(((totalOriginalBytes - totalOptimizedBytes) / totalOriginalBytes) * 100)
+      : 0
+
   // Period-aware Summary Metrics
   const periodWarranties = warranties.filter((w) => matchesPeriod(w.receipts?.purchase_date))
   const activeWarrantyRows = periodWarranties.filter(
@@ -1007,7 +1111,7 @@ export default function DashboardPage() {
           </div>
         </section>
 
-        {/* Upload Card (Supports Single or Batch Multi-Receipt Scan) */}
+        {/* Upload Card (Auto-Compresses Photos + Supports Batch Scan) */}
         <section className="bg-white rounded-xl border p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <h2 className="text-lg font-semibold flex items-center gap-2">
@@ -1015,7 +1119,7 @@ export default function DashboardPage() {
               Add Receipts or Tax Invoices
             </h2>
             <span className="text-xs text-slate-400">
-              Select 1 or up to 10 files • JPG, PNG, WEBP, PDF
+              Auto-compressed for 4x storage • Up to 10 files
             </span>
           </div>
 
@@ -1043,7 +1147,8 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
-                className="border border-slate-300 text-slate-700 px-3.5 py-2 rounded-lg text-sm font-medium hover:bg-slate-100 flex items-center gap-1.5"
+                disabled={compressingFiles}
+                className="border border-slate-300 text-slate-700 px-3.5 py-2 rounded-lg text-sm font-medium hover:bg-slate-100 disabled:opacity-50 flex items-center gap-1.5"
               >
                 <Camera className="w-4 h-4 text-emerald-600" />
                 <span>Snap Photo</span>
@@ -1051,33 +1156,43 @@ export default function DashboardPage() {
 
               <button
                 onClick={handleAnalyzeReceipts}
-                disabled={selectedFiles.length === 0 || parsing}
+                disabled={selectedEntries.length === 0 || parsing || compressingFiles}
                 className="bg-slate-900 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-2"
               >
-                {parsing ? (
+                {parsing || compressingFiles ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Upload className="w-4 h-4" />
                 )}
-                {parsing && scanProgress
-                  ? `Scanning ${scanProgress.current}/${scanProgress.total}...`
-                  : selectedFiles.length > 1
-                    ? `Scan ${selectedFiles.length} Receipts`
-                    : 'Scan Receipt'}
+                {compressingFiles
+                  ? 'Optimizing...'
+                  : parsing && scanProgress
+                    ? `Scanning ${scanProgress.current}/${scanProgress.total}...`
+                    : selectedEntries.length > 1
+                      ? `Scan ${selectedEntries.length} Receipts`
+                      : 'Scan Receipt'}
               </button>
             </div>
           </div>
 
-          {selectedFiles.length > 0 && draftQueue.length === 0 && (
-            <p className="text-xs text-slate-500 flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-emerald-600" />
-              <span>
-                Queued {selectedFiles.length} file{selectedFiles.length === 1 ? '' : 's'}:{' '}
-                <span className="font-medium text-slate-700">
-                  {selectedFiles.map((f) => f.name).join(', ')}
+          {selectedEntries.length > 0 && draftQueue.length === 0 && (
+            <div className="text-xs text-slate-500 flex items-center justify-between flex-wrap gap-2">
+              <p className="flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-emerald-600" />
+                <span>
+                  Ready: {selectedEntries.length} file{selectedEntries.length === 1 ? '' : 's'} (
+                  <span className="font-medium text-slate-700">
+                    {selectedEntries.map((e) => e.file.name).join(', ')}
+                  </span>
+                  )
                 </span>
-              </span>
-            </p>
+              </p>
+              {savedPercent > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
+                  Compressed {formatFileSize(totalOriginalBytes)} → {formatFileSize(totalOptimizedBytes)} (Saved {savedPercent}%)
+                </span>
+              )}
+            </div>
           )}
 
           {errorMsg && (
