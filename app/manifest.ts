@@ -10,6 +10,7 @@ export default function manifest(): MetadataRoute.Manifest {
     start_url: '/dashboard',
     scope: '/',
     display: 'standalone',
+    display_override: ['standalone', 'minimal-ui'],
     background_color: '#f8fafc',
     theme_color: '#059669',
     orientation: 'portrait',
@@ -40,7 +41,6 @@ export default function manifest(): MetadataRoute.Manifest {
         purpose: 'any',
       },
     ],
-    display_override: ['standalone', 'minimal-ui'],
     screenshots: [
       {
         src: '/pwa-screenshot',
@@ -66,5 +66,21 @@ export default function manifest(): MetadataRoute.Manifest {
         icons: [{ src: '/icon', sizes: '512x512', type: 'image/png' }],
       },
     ],
+    share_target: {
+      action: '/share-target',
+      method: 'POST',
+      enctype: 'multipart/form-data',
+      params: {
+        title: 'title',
+        text: 'text',
+        url: 'url',
+        files: [
+          {
+            name: 'receipt',
+            accept: ['image/*', 'application/pdf', '.jpg', '.jpeg', '.png', '.webp', '.pdf'],
+          },
+        ],
+      },
+    },
   } as MetadataRoute.Manifest
 }

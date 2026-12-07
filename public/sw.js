@@ -1,4 +1,5 @@
-﻿const CACHE_NAME = 'receipt-vault-pwa-v1'
+﻿const CACHE_NAME = 'receipt-vault-pwa-v2'
+const SHARE_CACHE = 'receipt-vault-share-cache'
 const APP_SHELL = ['/dashboard', '/login', '/icon', '/apple-icon']
 
 self.addEventListener('install', (event) => {
@@ -11,7 +12,11 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
+      Promise.all(
+        keys
+          .filter((key) => key !== CACHE_NAME && key !== SHARE_CACHE)
+          .map((key) => caches.delete(key))
+      )
     )
   )
   self.clients.claim()
@@ -19,9 +24,31 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event
-  if (request.method !== 'GET') return
-
   const url = new URL(request.url)
+
+  // Handle files shared via Android OS Share Tray
+  if (request.method === 'POST' && url.pathname === '/share-target') {
+    event.respondWith(
+      (async () => {
+        try {
+          const formData = await request.formData()
+          const file = formData.get('receipt')
+          if (file && file instanceof File && file.size > 0) {
+            const cache = await caches.open(SHARE_CACHE)
+            const headers = new Headers({
+              'Content-Type': file.type || 'application/octet-stream',
+              'X-Shared-Filename': encodeURIComponent(file.name || 'shared-receipt.jpg'),
+            })
+            await cache.put('/shared-file', new Response(file, { headers }))
+          }
+        } catch (err) {}
+        return Response.redirect('/dashboard?shared=1', 303)
+      })()
+    )
+    return
+  }
+
+  if (request.method !== 'GET') return
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
     return
   }

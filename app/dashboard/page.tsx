@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { DownloadAppButton } from '@/components/DownloadAppButton'
 import { useRouter } from 'next/navigation'
 import JSZip from 'jszip'
 import {
@@ -417,6 +418,40 @@ export default function DashboardPage() {
     }
     setLoadingList(false)
   }
+
+  useEffect(() => {
+    if (!userId || typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('shared') !== '1') return
+
+    window.history.replaceState({}, '', '/dashboard')
+
+    ;(async () => {
+      try {
+        if (!('caches' in window)) return
+        const cache = await caches.open('receipt-vault-share-cache')
+        const cachedRes = await cache.match('/shared-file')
+        if (!cachedRes) return
+
+        const blob = await cachedRes.blob()
+        const rawName = cachedRes.headers.get('X-Shared-Filename')
+        const fileName = rawName ? decodeURIComponent(rawName) : 'shared-receipt.jpg'
+        const file = new File([blob], fileName, {
+          type: blob.type || 'image/jpeg',
+        })
+
+        await cache.delete('/shared-file')
+
+        const dt = new DataTransfer()
+        dt.items.add(file)
+        await handleFilesSelect(dt.files)
+        showToast(`Loaded shared file: ${fileName}`)
+      } catch {
+        // Ignore cache read errors
+      }
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId])
 
   async function handleFilesSelect(fileList: FileList | null) {
     clearDraftQueue()
@@ -1448,7 +1483,8 @@ export default function DashboardPage() {
           <ShieldCheck className="w-6 h-6 text-emerald-600" />
           <span>Receipt & Warranty Vault</span>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
+          <DownloadAppButton variant="compact" />
           <span className="hidden sm:inline text-xs text-slate-500">{userEmail}</span>
           <button
             onClick={handleLogout}

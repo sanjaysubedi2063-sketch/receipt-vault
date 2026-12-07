@@ -1,5 +1,6 @@
 ﻿import { Suspense } from 'react'
 import Link from 'next/link'
+import { DownloadAppButton } from '@/components/DownloadAppButton'
 import { AuthRedirect } from './auth-redirect'
 import {
   ShieldCheck,
@@ -77,6 +78,7 @@ export default function LandingPage() {
             >
               <span>Sign In</span>
             </Link>
+            <DownloadAppButton variant="secondary" />
           </div>
 
           <div className="pt-4 flex flex-wrap items-center justify-center gap-6 text-xs text-slate-500">
