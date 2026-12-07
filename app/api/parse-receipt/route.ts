@@ -14,7 +14,6 @@ const ALLOWED_TYPES = new Set([
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024 // 10 MB
 
-// Simple in-memory per-user rate limiter (max 15 scans per 10 minutes per serverless instance)
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
 
 function checkRateLimit(userId: string): boolean {
@@ -34,7 +33,6 @@ function checkRateLimit(userId: string): boolean {
 
 export async function POST(req: Request) {
   try {
-    // 1. Authenticate user before touching Gemini
     const supabase = await createClient()
     const {
       data: { user },
@@ -45,7 +43,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized. Please log in.' }, { status: 401 })
     }
 
-    // 2. Enforce per-user rate limit
     if (!checkRateLimit(user.id)) {
       return NextResponse.json(
         { error: 'Too many receipt scans. Please wait a few minutes and try again.' },
@@ -53,7 +50,6 @@ export async function POST(req: Request) {
       )
     }
 
-    // 3. Validate file presence, MIME type, and size
     const formData = await req.formData()
     const file = formData.get('file') as File | null
 
@@ -96,7 +92,8 @@ Rules:
    - Extract the seller's 9-digit PAN or VAT registration number into seller_pan_vat (leave empty string if not shown).
    - Extract the invoice or bill number into invoice_number (leave empty string if not shown).
    - If the invoice separates Taxable Amount and VAT (typically 13% in Nepal), populate taxable_amount and vat_amount. If it is a non-VAT PAN bill or general receipt without separate VAT, set vat_amount to 0 and taxable_amount to total_amount.
-4. Warranty: If no explicit warranty period is printed, infer the standard manufacturer warranty in months (e.g., 12 for electronics/appliances, 24 for major appliances, 0 for tuition fees, groceries, restaurants, or services).`,
+4. Store Return / Exchange Window: If the receipt states a return or exchange window (e.g., "Exchange within 7 days", "14-day return policy", "30 days return"), set return_window_days to that integer number of days; otherwise set it to 0.
+5. Warranty: If no explicit warranty period is printed, infer the standard manufacturer warranty in months (e.g., 12 for electronics/appliances, 24 for major appliances, 0 for tuition fees, groceries, restaurants, or services).`,
       ],
       config: {
         responseMimeType: 'application/json',
@@ -134,9 +131,13 @@ Rules:
                 properties: {
                   item_name: { type: Type.STRING },
                   estimated_warranty_months: { type: Type.INTEGER },
+                  return_window_days: {
+                    type: Type.INTEGER,
+                    description: 'Store return or exchange window in days (0 if none)',
+                  },
                   serial_number: { type: Type.STRING },
                 },
-                required: ['item_name', 'estimated_warranty_months'],
+                required: ['item_name', 'estimated_warranty_months', 'return_window_days'],
               },
             },
           },

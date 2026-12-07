@@ -30,6 +30,7 @@ import {
   Layers,
   Briefcase,
   User,
+  RotateCcw,
 } from 'lucide-react'
 
 type VaultSpace = 'personal' | 'business'
@@ -38,6 +39,7 @@ type SpaceFilter = 'all' | VaultSpace
 interface ExtractedItem {
   item_name: string
   estimated_warranty_months: number
+  return_window_days?: number
   serial_number?: string
   notes?: string
 }
@@ -75,6 +77,8 @@ interface WarrantyRow {
   serial_number: string | null
   warranty_months: number
   warranty_expires_at: string
+  return_window_days?: number | null
+  return_expires_at?: string | null
   notes?: string | null
   receipts: {
     merchant_name: string
@@ -98,6 +102,7 @@ interface EditDraft {
   item_name: string
   serial_number: string
   warranty_months: number
+  return_window_days: number
   notes: string
   merchant_name: string
   seller_pan_vat: string
@@ -209,7 +214,7 @@ export default function DashboardPage() {
   const [spaceFilter, setSpaceFilter] = useState<SpaceFilter>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'active' | 'expiring' | 'expired' | 'receipt_only' | 'tax'
+    'all' | 'returnable' | 'active' | 'expiring' | 'expired' | 'receipt_only' | 'tax'
   >('all')
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all')
   const [sortMode, setSortMode] = useState<SortMode>('expiring_soon')
@@ -303,6 +308,15 @@ export default function DashboardPage() {
     return base.toISOString().split('T')[0]
   }
 
+  function calculateReturnExpiryDate(purchaseDateStr: string, days: number): string | null {
+    const d = Number(days || 0)
+    if (d <= 0) return null
+    const base = new Date(purchaseDateStr)
+    if (Number.isNaN(base.getTime())) return null
+    base.setDate(base.getDate() + d)
+    return base.toISOString().split('T')[0]
+  }
+
   function matchesSpace(rowSpace?: VaultSpace | null): boolean {
     if (spaceFilter === 'all') return true
     return (rowSpace || 'personal') === spaceFilter
@@ -345,7 +359,7 @@ export default function DashboardPage() {
     const { data, error } = await supabase
       .from('warranty_items')
       .select(
-        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, notes, receipts(merchant_name, seller_pan_vat, invoice_number, purchase_date, taxable_amount, vat_amount, total_amount, currency, category, vault_space, is_tax_deductible, file_path)'
+        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, return_window_days, return_expires_at, notes, receipts(merchant_name, seller_pan_vat, invoice_number, purchase_date, taxable_amount, vat_amount, total_amount, currency, category, vault_space, is_tax_deductible, file_path)'
       )
       .order('warranty_expires_at', { ascending: true })
 
@@ -470,6 +484,7 @@ export default function DashboardPage() {
               is_tax_deductible: hasBusinessTaxSignals || defaultSpace === 'business',
               items: (data.items || []).map((item: ExtractedItem) => ({
                 ...item,
+                return_window_days: Number(item.return_window_days || 0),
                 notes: '',
               })),
             },
@@ -557,6 +572,7 @@ export default function DashboardPage() {
 
       const itemsToInsert = draft.items.map((item) => {
         const months = Number(item.estimated_warranty_months ?? 0)
+        const returnDays = Number(item.return_window_days ?? 0)
         return {
           receipt_id: receiptRow.id,
           user_id: userId,
@@ -565,6 +581,8 @@ export default function DashboardPage() {
           notes: item.notes?.trim() || null,
           warranty_months: months,
           warranty_expires_at: calculateExpiryDate(draft.purchase_date, months),
+          return_window_days: returnDays,
+          return_expires_at: calculateReturnExpiryDate(draft.purchase_date, returnDays),
         }
       })
 
@@ -631,6 +649,7 @@ export default function DashboardPage() {
       item_name: w.item_name,
       serial_number: w.serial_number || '',
       warranty_months: w.warranty_months,
+      return_window_days: Number(w.return_window_days || 0),
       notes: w.notes || '',
       merchant_name: w.receipts?.merchant_name || '',
       seller_pan_vat: w.receipts?.seller_pan_vat || '',
@@ -656,6 +675,10 @@ export default function DashboardPage() {
         editingItem.purchase_date,
         editingItem.warranty_months
       )
+      const updatedReturnExpiry = calculateReturnExpiryDate(
+        editingItem.purchase_date,
+        editingItem.return_window_days
+      )
 
       const { error: itemErr } = await supabase
         .from('warranty_items')
@@ -663,8 +686,10 @@ export default function DashboardPage() {
           item_name: editingItem.item_name.trim(),
           serial_number: editingItem.serial_number.trim() || null,
           warranty_months: Number(editingItem.warranty_months || 0),
-          notes: editingItem.notes.trim() || null,
           warranty_expires_at: updatedExpiry,
+          return_window_days: Number(editingItem.return_window_days || 0),
+          return_expires_at: updatedReturnExpiry,
+          notes: editingItem.notes.trim() || null,
         })
         .eq('id', editingItem.id)
 
@@ -737,13 +762,27 @@ export default function DashboardPage() {
     }
   }
 
+  // Smart .ics Calendar Reminder (Targets active return deadline 2d prior, or warranty deadline 14d prior)
   function handleDownloadCalendarReminder(w: WarrantyRow) {
-    const expiry = new Date(w.warranty_expires_at)
+    const today = new Date()
+    const hasActiveReturn =
+      w.return_expires_at && getDaysRemaining(w.return_expires_at) >= 0
+
+    let targetDateStr = w.warranty_expires_at
+    let leadDays = 14
+    let eventSummary = `Warranty Expiring Soon: ${w.item_name}`
+
+    if (hasActiveReturn && w.return_expires_at) {
+      targetDateStr = w.return_expires_at
+      leadDays = 2
+      eventSummary = `Store Return Window Closing: ${w.item_name}`
+    }
+
+    const expiry = new Date(targetDateStr)
     if (Number.isNaN(expiry.getTime())) return
 
     const reminderDate = new Date(expiry)
-    reminderDate.setDate(reminderDate.getDate() - 14)
-    const today = new Date()
+    reminderDate.setDate(reminderDate.getDate() - leadDays)
     const eventDate = reminderDate > today ? reminderDate : expiry
 
     const formatIcsDate = (d: Date) => d.toISOString().split('T')[0].replace(/-/g, '')
@@ -754,7 +793,9 @@ export default function DashboardPage() {
       str.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n')
 
     const descLines = [
-      `Warranty for ${w.item_name} expires on ${w.warranty_expires_at}.`,
+      hasActiveReturn
+        ? `Store return/exchange window for ${w.item_name} closes on ${w.return_expires_at}.`
+        : `Warranty for ${w.item_name} expires on ${w.warranty_expires_at}.`,
       `Seller: ${w.receipts?.merchant_name || 'Unknown'}`,
       w.serial_number ? `Serial Number: ${w.serial_number}` : '',
       w.receipts?.invoice_number ? `Invoice/Bill No: ${w.receipts.invoice_number}` : '',
@@ -767,11 +808,11 @@ export default function DashboardPage() {
       'VERSION:2.0',
       'PRODID:-//Receipt & Warranty Vault//EN',
       'BEGIN:VEVENT',
-      `UID:warranty-${w.id}@receipt-vault`,
+      `UID:reminder-${w.id}-${hasActiveReturn ? 'ret' : 'war'}@receipt-vault`,
       `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`,
       `DTSTART;VALUE=DATE:${formatIcsDate(eventDate)}`,
       `DTEND;VALUE=DATE:${formatIcsDate(nextDay)}`,
-      `SUMMARY:${escapeIcs(`Warranty Expiring Soon: ${w.item_name}`)}`,
+      `SUMMARY:${escapeIcs(eventSummary)}`,
       `DESCRIPTION:${escapeIcs(descLines.join('\n'))}`,
       'END:VEVENT',
       'END:VCALENDAR',
@@ -781,12 +822,16 @@ export default function DashboardPage() {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `warranty_reminder_${w.item_name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 25)}.ics`
+    link.download = `reminder_${w.item_name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 25)}.ics`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
     URL.revokeObjectURL(url)
-    showToast('Calendar reminder (.ics) downloaded!')
+    showToast(
+      hasActiveReturn
+        ? 'Return-window calendar reminder (.ics) downloaded!'
+        : 'Warranty calendar reminder (.ics) downloaded!'
+    )
   }
 
   async function handleDownloadClaimPacket(w: WarrantyRow) {
@@ -804,6 +849,7 @@ export default function DashboardPage() {
         `Vault Space:       ${(w.receipts?.vault_space || 'personal').toUpperCase()}`,
         `Serial Number:     ${w.serial_number || 'Not recorded'}`,
         `Purchase Date:     ${w.receipts?.purchase_date || 'Unknown'}`,
+        w.return_expires_at ? `Return Deadline:   ${w.return_expires_at} (${w.return_window_days} days)` : '',
         `Warranty Period:   ${w.warranty_months} months`,
         `Expiration Date:   ${w.warranty_expires_at} (${daysLeft >= 0 ? `${daysLeft} days remaining` : 'Expired'})`,
         '',
@@ -817,7 +863,9 @@ export default function DashboardPage() {
         `${w.notes || 'None recorded.'}`,
         '',
         `Generated by Receipt & Warranty Vault on ${new Date().toISOString().split('T')[0]}`,
-      ].join('\n')
+      ]
+        .filter((line) => line !== '')
+        .join('\n')
 
       zip.file('Warranty_Claim_Summary.txt', summaryText)
 
@@ -990,7 +1038,6 @@ export default function DashboardPage() {
     return Math.ceil(diffTime / (1000 * 60 * 60 * 24))
   }
 
-  // Compression summary stats for queued files
   const totalOriginalBytes = selectedEntries.reduce((sum, e) => sum + e.originalBytes, 0)
   const totalOptimizedBytes = selectedEntries.reduce((sum, e) => sum + e.file.size, 0)
   const savedPercent =
@@ -1005,6 +1052,9 @@ export default function DashboardPage() {
   const activeWarrantyRows = scopedWarranties.filter(
     (w) => w.warranty_months > 0 && getDaysRemaining(w.warranty_expires_at) >= 0
   )
+  const activeReturnCount = scopedWarranties.filter(
+    (w) => w.return_expires_at && getDaysRemaining(w.return_expires_at) >= 0
+  ).length
   const expiringCount = scopedWarranties.filter((w) => {
     const d = getDaysRemaining(w.warranty_expires_at)
     return w.warranty_months > 0 && d >= 0 && d <= 30
@@ -1017,6 +1067,9 @@ export default function DashboardPage() {
     .filter((w) => {
       const daysLeft = getDaysRemaining(w.warranty_expires_at)
       const hasWarranty = w.warranty_months > 0
+      const hasActiveReturn = Boolean(
+        w.return_expires_at && getDaysRemaining(w.return_expires_at) >= 0
+      )
       const q = searchQuery.toLowerCase()
       const matchesSearch =
         w.item_name.toLowerCase().includes(q) ||
@@ -1027,10 +1080,11 @@ export default function DashboardPage() {
         (w.receipts?.invoice_number || '').toLowerCase().includes(q)
 
       if (!matchesSearch) return false
+      if (statusFilter === 'returnable') return hasActiveReturn
       if (statusFilter === 'active') return hasWarranty && daysLeft > 30
       if (statusFilter === 'expiring') return hasWarranty && daysLeft >= 0 && daysLeft <= 30
       if (statusFilter === 'expired') return hasWarranty && daysLeft < 0
-      if (statusFilter === 'receipt_only') return !hasWarranty
+      if (statusFilter === 'receipt_only') return !hasWarranty && !hasActiveReturn
       if (statusFilter === 'tax') return Boolean(w.receipts?.is_tax_deductible)
       return true
     })
@@ -1074,7 +1128,6 @@ export default function DashboardPage() {
       <main className="max-w-4xl mx-auto p-6 space-y-6">
         {/* Vault Space Switcher & Fiscal Period Selector Bar */}
         <section className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white border rounded-xl px-4 py-3 shadow-sm">
-          {/* Space Switcher Pills */}
           <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg self-start">
             {[
               { id: 'all', label: 'All Spaces', icon: null },
@@ -1101,7 +1154,6 @@ export default function DashboardPage() {
             })}
           </div>
 
-          {/* Fiscal Period Selector */}
           <div className="flex items-center gap-2">
             <Calendar className="w-4 h-4 text-emerald-600 shrink-0" />
             <span className="text-xs font-medium text-slate-600">Period:</span>
@@ -1128,6 +1180,7 @@ export default function DashboardPage() {
             </p>
             <p className="text-xs text-slate-500 mt-1">
               {activeWarrantyRows.length} active item{activeWarrantyRows.length === 1 ? '' : 's'}
+              {activeReturnCount > 0 ? ` • ${activeReturnCount} returnable` : ''}
             </p>
           </div>
 
@@ -1174,7 +1227,7 @@ export default function DashboardPage() {
           </div>
         </section>
 
-        {/* Upload Card (Auto-Compresses Photos + Supports Batch Scan) */}
+        {/* Upload Card */}
         <section className="bg-white rounded-xl border p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <h2 className="text-lg font-semibold flex items-center gap-2">
@@ -1196,7 +1249,6 @@ export default function DashboardPage() {
               className="block w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200"
             />
 
-            {/* Hidden mobile rear-camera trigger */}
             <input
               ref={cameraInputRef}
               type="file"
@@ -1300,7 +1352,6 @@ export default function DashboardPage() {
               )}
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {/* Side-by-side Document Preview */}
                 <div className="bg-slate-100 rounded-lg border p-3 flex items-center justify-center max-h-72 overflow-hidden">
                   {localPreviewUrl ? (
                     <img
@@ -1316,14 +1367,12 @@ export default function DashboardPage() {
                   )}
                 </div>
 
-                {/* Editable Form Fields */}
                 <div className="md:col-span-2 space-y-4">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <h3 className="font-medium text-xs text-slate-500 uppercase tracking-wider">
                       Verify Extracted Details & Space
                     </h3>
 
-                    {/* Space Selector Pills inside Review */}
                     <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-xs">
                       <button
                         type="button"
@@ -1490,7 +1539,7 @@ export default function DashboardPage() {
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between">
                       <label className="text-xs text-slate-500">
-                        Detected Items, Warranty Months (0 = Receipt Only) & Service Notes
+                        Detected Items, Warranty (Months) & Return Window (Days)
                       </label>
                       <button
                         type="button"
@@ -1499,7 +1548,12 @@ export default function DashboardPage() {
                             ...draft,
                             items: [
                               ...draft.items,
-                              { item_name: '', estimated_warranty_months: 12, notes: '' },
+                              {
+                                item_name: '',
+                                estimated_warranty_months: 12,
+                                return_window_days: 0,
+                                notes: '',
+                              },
                             ],
                           })
                         }
@@ -1511,7 +1565,7 @@ export default function DashboardPage() {
 
                     {draft.items.map((item, idx) => (
                       <div key={idx} className="space-y-1.5 bg-slate-50 p-2.5 rounded-lg border">
-                        <div className="flex gap-2 items-center">
+                        <div className="flex gap-2 items-center flex-wrap sm:flex-nowrap">
                           <input
                             placeholder="Item name"
                             value={item.item_name}
@@ -1520,29 +1574,56 @@ export default function DashboardPage() {
                               updated[idx] = { ...updated[idx], item_name: e.target.value }
                               updateCurrentDraft({ ...draft, items: updated })
                             }}
-                            className="flex-1 bg-white border rounded-lg px-3 py-1.5 text-sm"
+                            className="flex-1 min-w-[140px] bg-white border rounded-lg px-3 py-1.5 text-sm"
                           />
-                          <input
-                            type="number"
-                            min={0}
-                            placeholder="0"
-                            title="Warranty Months"
-                            value={
-                              item.estimated_warranty_months === 0
-                                ? ''
-                                : item.estimated_warranty_months
-                            }
-                            onChange={(e) => {
-                              const raw = e.target.value
-                              const updated = [...draft.items]
-                              updated[idx] = {
-                                ...updated[idx],
-                                estimated_warranty_months: raw === '' ? 0 : Number(raw),
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              placeholder="0"
+                              title="Warranty Months"
+                              value={
+                                item.estimated_warranty_months === 0
+                                  ? ''
+                                  : item.estimated_warranty_months
                               }
-                              updateCurrentDraft({ ...draft, items: updated })
-                            }}
-                            className="w-20 bg-white border rounded-lg px-3 py-1.5 text-sm"
-                          />
+                              onChange={(e) => {
+                                const raw = e.target.value
+                                const updated = [...draft.items]
+                                updated[idx] = {
+                                  ...updated[idx],
+                                  estimated_warranty_months: raw === '' ? 0 : Number(raw),
+                                }
+                                updateCurrentDraft({ ...draft, items: updated })
+                              }}
+                              className="w-16 bg-white border rounded-lg px-2.5 py-1.5 text-sm"
+                            />
+                            <span className="text-[11px] text-slate-500">mo</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              placeholder="0"
+                              title="Store Return Window (Days)"
+                              value={
+                                !item.return_window_days || item.return_window_days === 0
+                                  ? ''
+                                  : item.return_window_days
+                              }
+                              onChange={(e) => {
+                                const raw = e.target.value
+                                const updated = [...draft.items]
+                                updated[idx] = {
+                                  ...updated[idx],
+                                  return_window_days: raw === '' ? 0 : Number(raw),
+                                }
+                                updateCurrentDraft({ ...draft, items: updated })
+                              }}
+                              className="w-16 bg-white border rounded-lg px-2.5 py-1.5 text-sm"
+                            />
+                            <span className="text-[11px] text-slate-500">ret d</span>
+                          </div>
                           {draft.items.length > 1 && (
                             <button
                               type="button"
@@ -1647,6 +1728,7 @@ export default function DashboardPage() {
           <div className="flex flex-wrap gap-2">
             {[
               { id: 'all', label: 'All' },
+              { id: 'returnable', label: `Return Window${activeReturnCount > 0 ? ` (${activeReturnCount})` : ''}` },
               { id: 'active', label: 'Active Warranty' },
               { id: 'expiring', label: 'Expiring Soon' },
               { id: 'expired', label: 'Expired' },
@@ -1680,6 +1762,10 @@ export default function DashboardPage() {
                 const daysLeft = getDaysRemaining(w.warranty_expires_at)
                 const isExpired = hasWarranty && daysLeft < 0
                 const isExpiringSoon = hasWarranty && daysLeft >= 0 && daysLeft <= 30
+                const returnDaysLeft = w.return_expires_at
+                  ? getDaysRemaining(w.return_expires_at)
+                  : null
+                const hasActiveReturn = returnDaysLeft !== null && returnDaysLeft >= 0
                 const isTax = Boolean(w.receipts?.is_tax_deductible)
                 const space = w.receipts?.vault_space || 'personal'
 
@@ -1739,11 +1825,20 @@ export default function DashboardPage() {
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {!hasWarranty ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600">
-                          <Receipt className="w-3.5 h-3.5" />
-                          Receipt Only
+                      {hasActiveReturn && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800">
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Return: {returnDaysLeft}d left ({w.return_expires_at})
                         </span>
+                      )}
+
+                      {!hasWarranty ? (
+                        !hasActiveReturn && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600">
+                            <Receipt className="w-3.5 h-3.5" />
+                            Receipt Only
+                          </span>
+                        )
                       ) : isExpired ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600">
                           <Clock className="w-3.5 h-3.5" />
@@ -1761,10 +1856,10 @@ export default function DashboardPage() {
                         </span>
                       )}
 
-                      {hasWarranty && !isExpired && (
+                      {((hasWarranty && !isExpired) || hasActiveReturn) && (
                         <button
                           onClick={() => handleDownloadCalendarReminder(w)}
-                          title="Add Expiry Reminder to Calendar (.ics)"
+                          title="Add Return/Warranty Reminder to Calendar (.ics)"
                           className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg border"
                         >
                           <CalendarPlus className="w-4 h-4" />
@@ -1788,7 +1883,7 @@ export default function DashboardPage() {
 
                       <button
                         onClick={() => openEditModal(w)}
-                        title="Edit Item, Notes & Tax Details"
+                        title="Edit Item, Return Window & Tax Details"
                         className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border"
                       >
                         <Pencil className="w-4 h-4" />
@@ -1833,7 +1928,7 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between px-5 py-3.5 border-b">
               <h3 className="font-semibold text-sm flex items-center gap-2">
                 <Pencil className="w-4 h-4 text-emerald-600" />
-                Edit Vault Item, Space & Tax Info
+                Edit Vault Item, Return Window & Tax Info
               </h3>
               <button
                 type="button"
@@ -1845,7 +1940,6 @@ export default function DashboardPage() {
             </div>
 
             <div className="p-5 space-y-3.5 text-sm">
-              {/* Vault Space Selector */}
               <div>
                 <label className="text-xs font-medium text-slate-600">Vault Space</label>
                 <div className="grid grid-cols-2 gap-2 mt-1">
@@ -1886,9 +1980,9 @@ export default function DashboardPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-2.5">
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Warranty (Months)</label>
+                  <label className="text-xs font-medium text-slate-600">Warranty (Mo)</label>
                   <input
                     type="number"
                     min={0}
@@ -1903,7 +1997,22 @@ export default function DashboardPage() {
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Serial Number</label>
+                  <label className="text-xs font-medium text-slate-600">Return (Days)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editingItem.return_window_days}
+                    onChange={(e) =>
+                      setEditingItem({
+                        ...editingItem,
+                        return_window_days: Number(e.target.value || 0),
+                      })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Serial No.</label>
                   <input
                     placeholder="Optional"
                     value={editingItem.serial_number}
