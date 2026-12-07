@@ -10,7 +10,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 const DEFAULT_APK_URL =
   process.env.NEXT_PUBLIC_APK_DOWNLOAD_URL ||
-  'https://github.com/sanjaysubedi/receipt-vault/releases/latest/download/ReceiptVault.apk'
+  'https://github.com/sanjaysubedi2063-sketch/receipt-vault/releases/latest/download/ReceiptVault.apk'
 
 export function DownloadAppButton({
   variant = 'secondary',
