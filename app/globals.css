@@ -1,1 +1,17 @@
-﻿@import "tailwindcss";
+﻿@media print {
+  body * {
+    visibility: hidden;
+  }
+  #printable-audit-report,
+  #printable-audit-report * {
+    visibility: visible;
+  }
+  #printable-audit-report {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #ffffff;
+    padding: 16px;
+  }
+}
