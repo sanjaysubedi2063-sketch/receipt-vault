@@ -1,6 +1,6 @@
 ﻿'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useRouter } from 'next/navigation'
 import {
@@ -19,6 +19,8 @@ import {
   FileText,
   Download,
   CheckCircle2,
+  Camera,
+  Pencil,
 } from 'lucide-react'
 
 interface ExtractedItem {
@@ -54,9 +56,23 @@ interface WarrantyRow {
   } | null
 }
 
+interface EditDraft {
+  id: string
+  receipt_id: string
+  item_name: string
+  serial_number: string
+  warranty_months: number
+  merchant_name: string
+  purchase_date: string
+  total_amount: number
+  currency: string
+  is_tax_deductible: boolean
+}
+
 export default function DashboardPage() {
   const supabase = createClient()
   const router = useRouter()
+  const cameraInputRef = useRef<HTMLInputElement | null>(null)
 
   const [userId, setUserId] = useState<string | null>(null)
   const [userEmail, setUserEmail] = useState<string>('')
@@ -84,6 +100,10 @@ export default function DashboardPage() {
   const [previewTitle, setPreviewTitle] = useState('')
   const [loadingPreview, setLoadingPreview] = useState(false)
 
+  // Edit saved item modal state
+  const [editingItem, setEditingItem] = useState<EditDraft | null>(null)
+  const [updatingItem, setUpdatingItem] = useState(false)
+
   useEffect(() => {
     async function init() {
       const {
@@ -103,6 +123,15 @@ export default function DashboardPage() {
   function showToast(msg: string) {
     setToastMsg(msg)
     setTimeout(() => setToastMsg(''), 4000)
+  }
+
+  function calculateExpiryDate(purchaseDateStr: string, months: number): string {
+    const base = new Date(purchaseDateStr)
+    if (Number.isNaN(base.getTime())) {
+      return new Date().toISOString().split('T')[0]
+    }
+    base.setMonth(base.getMonth() + Number(months || 0))
+    return base.toISOString().split('T')[0]
   }
 
   async function fetchWarranties() {
@@ -171,6 +200,13 @@ export default function DashboardPage() {
         return
       }
       if (!res.ok) throw new Error(data.error || 'Failed to parse receipt')
+      setDraft({ ...data, is_tax_deductible: false })
+    } catch (err: any) {
+      setErrorMsg(err.message)
+    } finally {
+      setParsing(false)
+    }
+  }
 
   async function handleSaveReceipt() {
     if (!draft || !file || !userId) return
@@ -204,18 +240,15 @@ export default function DashboardPage() {
 
       if (receiptError) throw receiptError
 
-      const purchaseDate = new Date(draft.purchase_date)
       const itemsToInsert = draft.items.map((item) => {
         const months = Number(item.estimated_warranty_months ?? 0)
-        const exp = new Date(purchaseDate)
-        exp.setMonth(exp.getMonth() + months)
         return {
           receipt_id: receiptRow.id,
           user_id: userId,
           item_name: item.item_name,
           serial_number: item.serial_number || null,
           warranty_months: months,
-          warranty_expires_at: exp.toISOString().split('T')[0],
+          warranty_expires_at: calculateExpiryDate(draft.purchase_date, months),
         }
       })
 
@@ -237,6 +270,67 @@ export default function DashboardPage() {
       setErrorMsg(err.message)
     } finally {
       setSaving(false)
+    }
+  }
+
+  function openEditModal(w: WarrantyRow) {
+    setEditingItem({
+      id: w.id,
+      receipt_id: w.receipt_id,
+      item_name: w.item_name,
+      serial_number: w.serial_number || '',
+      warranty_months: w.warranty_months,
+      merchant_name: w.receipts?.merchant_name || '',
+      purchase_date: w.receipts?.purchase_date || new Date().toISOString().split('T')[0],
+      total_amount: w.receipts?.total_amount ?? 0,
+      currency: w.receipts?.currency || 'NPR',
+      is_tax_deductible: Boolean(w.receipts?.is_tax_deductible),
+    })
+  }
+
+  async function handleUpdateSavedItem(e: React.FormEvent) {
+    e.preventDefault()
+    if (!editingItem) return
+    setUpdatingItem(true)
+    setErrorMsg('')
+
+    try {
+      const updatedExpiry = calculateExpiryDate(
+        editingItem.purchase_date,
+        editingItem.warranty_months
+      )
+
+      const { error: itemErr } = await supabase
+        .from('warranty_items')
+        .update({
+          item_name: editingItem.item_name.trim(),
+          serial_number: editingItem.serial_number.trim() || null,
+          warranty_months: Number(editingItem.warranty_months || 0),
+          warranty_expires_at: updatedExpiry,
+        })
+        .eq('id', editingItem.id)
+
+      if (itemErr) throw itemErr
+
+      const { error: receiptErr } = await supabase
+        .from('receipts')
+        .update({
+          merchant_name: editingItem.merchant_name.trim(),
+          purchase_date: editingItem.purchase_date,
+          total_amount: Number(editingItem.total_amount || 0),
+          is_tax_deductible: editingItem.is_tax_deductible,
+        })
+        .eq('id', editingItem.receipt_id)
+
+      if (receiptErr) throw receiptErr
+
+      setEditingItem(null)
+      await fetchWarranties()
+      showToast('Item updated!')
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to update item.')
+    } finally {
+      setUpdatingItem(false)
     }
   }
 
@@ -265,7 +359,6 @@ export default function DashboardPage() {
     const { error } = await supabase.from('warranty_items').delete().eq('id', item.id)
 
     if (!error) {
-      // Check if any other items share this receipt before cleaning up storage & receipt row
       const remainingForReceipt = warranties.filter(
         (w) => w.receipt_id === item.receipt_id && w.id !== item.id
       )
@@ -304,7 +397,10 @@ export default function DashboardPage() {
 
     const link = document.createElement('a')
     link.setAttribute('href', encodeURI(csvContent))
-    link.setAttribute('download', `tax_deductible_receipts_${new Date().toISOString().split('T')[0]}.csv`)
+    link.setAttribute(
+      'download',
+      `tax_deductible_receipts_${new Date().toISOString().split('T')[0]}.csv`
+    )
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
@@ -338,7 +434,8 @@ export default function DashboardPage() {
     const hasWarranty = w.warranty_months > 0
     const matchesSearch =
       w.item_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (w.receipts?.merchant_name || '').toLowerCase().includes(searchQuery.toLowerCase())
+      (w.receipts?.merchant_name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (w.serial_number || '').toLowerCase().includes(searchQuery.toLowerCase())
 
     if (!matchesSearch) return false
     if (statusFilter === 'active') return hasWarranty && daysLeft > 30
@@ -410,25 +507,57 @@ export default function DashboardPage() {
               <Plus className="w-5 h-5 text-emerald-600" />
               Add New Receipt or Invoice
             </h2>
-            <span className="text-xs text-slate-400">JPG, PNG, WEBP, or PDF</span>
+            <span className="text-xs text-slate-400">JPG, PNG, WEBP, or PDF (Max 10MB)</span>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+          <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
             <input
               type="file"
               accept="image/*,application/pdf"
               onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
               className="block w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200"
             />
-            <button
-              onClick={handleAnalyzeReceipt}
-              disabled={!file || parsing}
-              className="bg-slate-900 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-2 shrink-0"
-            >
-              {parsing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-              {parsing ? 'Scanning with AI...' : 'Scan Receipt'}
-            </button>
+
+            {/* Hidden mobile rear-camera trigger */}
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
+              className="hidden"
+            />
+
+            <div className="flex gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => cameraInputRef.current?.click()}
+                className="border border-slate-300 text-slate-700 px-3.5 py-2 rounded-lg text-sm font-medium hover:bg-slate-100 flex items-center gap-1.5"
+              >
+                <Camera className="w-4 h-4 text-emerald-600" />
+                <span>Snap Photo</span>
+              </button>
+
+              <button
+                onClick={handleAnalyzeReceipt}
+                disabled={!file || parsing}
+                className="bg-slate-900 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-2"
+              >
+                {parsing ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Upload className="w-4 h-4" />
+                )}
+                {parsing ? 'Scanning...' : 'Scan Receipt'}
+              </button>
+            </div>
           </div>
+
+          {file && !draft && (
+            <p className="text-xs text-slate-500">
+              Selected: <span className="font-medium text-slate-700">{file.name}</span>
+            </p>
+          )}
 
           {errorMsg && (
             <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg p-3">
@@ -531,7 +660,9 @@ export default function DashboardPage() {
                         type="number"
                         min={0}
                         placeholder="0"
-                        value={item.estimated_warranty_months === 0 ? '' : item.estimated_warranty_months}
+                        value={
+                          item.estimated_warranty_months === 0 ? '' : item.estimated_warranty_months
+                        }
                         onChange={(e) => {
                           const raw = e.target.value
                           const updated = [...draft.items]
@@ -603,7 +734,7 @@ export default function DashboardPage() {
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
-                placeholder="Search item or store..."
+                placeholder="Search item, store, or serial..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full bg-white border rounded-lg pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
@@ -669,6 +800,7 @@ export default function DashboardPage() {
                           ? ` • ${w.receipts.currency} ${w.receipts.total_amount}`
                           : ''}
                         {hasWarranty ? ` • ${w.warranty_months} mo warranty` : ''}
+                        {w.serial_number ? ` • S/N: ${w.serial_number}` : ''}
                       </p>
                     </div>
 
@@ -696,6 +828,14 @@ export default function DashboardPage() {
                       )}
 
                       <button
+                        onClick={() => openEditModal(w)}
+                        title="Edit Item Details"
+                        className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+
+                      <button
                         onClick={() => handleViewReceipt(w.receipts?.file_path, w.item_name)}
                         disabled={loadingPreview}
                         title="View Original Receipt"
@@ -719,6 +859,149 @@ export default function DashboardPage() {
           )}
         </section>
       </main>
+
+      {/* Edit Saved Item Modal */}
+      {editingItem && (
+        <div
+          onClick={() => setEditingItem(null)}
+          className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleUpdateSavedItem}
+            className="bg-white rounded-xl max-w-md w-full overflow-hidden shadow-xl"
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b">
+              <h3 className="font-semibold text-sm flex items-center gap-2">
+                <Pencil className="w-4 h-4 text-emerald-600" />
+                Edit Vault Item
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-sm">
+              <div>
+                <label className="text-xs font-medium text-slate-600">Item Name</label>
+                <input
+                  required
+                  value={editingItem.item_name}
+                  onChange={(e) => setEditingItem({ ...editingItem, item_name: e.target.value })}
+                  className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Warranty (Months)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editingItem.warranty_months}
+                    onChange={(e) =>
+                      setEditingItem({
+                        ...editingItem,
+                        warranty_months: Number(e.target.value || 0),
+                      })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Serial Number</label>
+                  <input
+                    placeholder="Optional"
+                    value={editingItem.serial_number}
+                    onChange={(e) =>
+                      setEditingItem({ ...editingItem, serial_number: e.target.value })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-600">Store / Merchant</label>
+                <input
+                  required
+                  value={editingItem.merchant_name}
+                  onChange={(e) =>
+                    setEditingItem({ ...editingItem, merchant_name: e.target.value })
+                  }
+                  className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Purchase Date (AD)</label>
+                  <input
+                    type="date"
+                    required
+                    value={editingItem.purchase_date}
+                    onChange={(e) =>
+                      setEditingItem({ ...editingItem, purchase_date: e.target.value })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">
+                    Total ({editingItem.currency})
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={editingItem.total_amount}
+                    onChange={(e) =>
+                      setEditingItem({
+                        ...editingItem,
+                        total_amount: Number(e.target.value || 0),
+                      })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={editingItem.is_tax_deductible}
+                  onChange={(e) =>
+                    setEditingItem({ ...editingItem, is_tax_deductible: e.target.checked })
+                  }
+                  className="rounded border-slate-300"
+                />
+                Mark as business / tax-deductible expense
+              </label>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="px-4 py-1.5 rounded-lg text-sm text-slate-600 hover:bg-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={updatingItem}
+                className="bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {updatingItem ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Receipt Image / PDF Preview Modal */}
       {previewUrl && (
