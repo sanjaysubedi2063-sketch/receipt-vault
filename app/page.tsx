@@ -9,6 +9,9 @@ import {
   ArrowRight,
   CheckCircle2,
   Receipt,
+  Briefcase,
+  Smartphone,
+  FileCheck2,
 } from 'lucide-react'
 
 export default function LandingPage() {
@@ -47,7 +50,7 @@ export default function LandingPage() {
         <section className="max-w-4xl mx-auto px-6 pt-20 pb-16 text-center space-y-6">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>AI-Powered Receipt & Warranty Protection</span>
+            <span>AI-Powered Receipt, Warranty & PAN/VAT Vault</span>
           </div>
 
           <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight text-slate-900 leading-tight">
@@ -55,8 +58,9 @@ export default function LandingPage() {
           </h1>
 
           <p className="text-lg sm:text-xl text-slate-600 max-w-2xl mx-auto">
-            Snap a photo or upload a PDF invoice. Our AI extracts items, dates, and warranty
-            periods automatically—and emails you 30 days before coverage expires.
+            Batch-upload photos or PDF bills. Our AI extracts items, serial numbers, PAN/VAT
+            splits, return deadlines, and warranty coverage—and alerts you at 30, 7, and 1 day
+            before expiration.
           </p>
 
           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -78,31 +82,30 @@ export default function LandingPage() {
           <div className="pt-4 flex flex-wrap items-center justify-center gap-6 text-xs text-slate-500">
             <span className="flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              Supports Photos & PDFs
+              Batch Scan Photos & PDFs
             </span>
             <span className="flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              Auto BS-to-AD Date Conversion
+              BS-to-AD & 13% VAT Extraction
             </span>
             <span className="flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              Encrypted Cloud Storage
+              Installable Offline PWA
             </span>
           </div>
         </section>
 
         {/* Feature Grid */}
         <section className="max-w-6xl mx-auto px-6 py-16 border-t">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             <div className="bg-white border rounded-2xl p-6 shadow-sm space-y-3">
               <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
                 <Receipt className="w-5 h-5" />
               </div>
-              <h3 className="text-lg font-bold">Instant AI Extraction</h3>
+              <h3 className="text-lg font-bold">Batch AI Extraction</h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Upload faded thermal receipts, warranty cards, or PDF invoices. AI automatically
-                detects merchants, amounts, warranty durations, and converts Bikram Sambat (BS)
-                dates to AD.
+                Upload up to 10 thermal receipts, warranty cards, or PDF invoices at once. Auto-compresses
+                images, converts Bikram Sambat (BS) dates to AD, and extracts seller PAN/VAT numbers.
               </p>
             </div>
 
@@ -110,10 +113,10 @@ export default function LandingPage() {
               <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
                 <BellRing className="w-5 h-5" />
               </div>
-              <h3 className="text-lg font-bold">30-Day Expiration Alerts</h3>
+              <h3 className="text-lg font-bold">30d / 7d / 1d Alerts & Returns</h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Receive an automatic email alert 30 days before any appliance or electronic
-                warranty runs out, giving you time to inspect and claim repairs while still covered.
+                Track store return windows alongside multi-year warranties. Receive automated
+                30-day, 7-day, and final-day email reminders or download .ics calendar events.
               </p>
             </div>
 
@@ -121,10 +124,43 @@ export default function LandingPage() {
               <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
                 <FileSpreadsheet className="w-5 h-5" />
               </div>
-              <h3 className="text-lg font-bold">1-Click Tax CSV Export</h3>
+              <h3 className="text-lg font-bold">PAN/VAT Bundles & PDF Reports</h3>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Flag business purchases and college or medical receipts as tax-deductible, store
-                the original proof safely in the cloud, and export a clean CSV spreadsheet anytime.
+                Filter by Nepali Fiscal Year (2082/83, 2083/84) or AD calendar year, then export a
+                PAN/VAT CSV, a full ZIP archive with original receipt files, or a print-ready PDF audit sheet.
+              </p>
+            </div>
+
+            <div className="bg-white border rounded-2xl p-6 shadow-sm space-y-3">
+              <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center">
+                <Briefcase className="w-5 h-5" />
+              </div>
+              <h3 className="text-lg font-bold">Personal & Business Spaces</h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Separate household warranties from company expenses with one click, and explore
+                interactive category, merchant, and monthly spending insights.
+              </p>
+            </div>
+
+            <div className="bg-white border rounded-2xl p-6 shadow-sm space-y-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                <FileCheck2 className="w-5 h-5" />
+              </div>
+              <h3 className="text-lg font-bold">1-Click Warranty Claim Packets</h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Need a repair? Download a ready-to-send ZIP packet pairing your serial number,
+                service notes, and warranty summary with the original proof of purchase.
+              </p>
+            </div>
+
+            <div className="bg-white border rounded-2xl p-6 shadow-sm space-y-3">
+              <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center">
+                <Smartphone className="w-5 h-5" />
+              </div>
+              <h3 className="text-lg font-bold">Installable Offline PWA</h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Install ReceiptVault directly to your phone or desktop home screen to check serial
+                numbers and warranty expiration dates even when you are offline at a service center.
               </p>
             </div>
           </div>
