@@ -28,7 +28,12 @@ import {
   FileCheck2,
   ArrowUpDown,
   Layers,
+  Briefcase,
+  User,
 } from 'lucide-react'
+
+type VaultSpace = 'personal' | 'business'
+type SpaceFilter = 'all' | VaultSpace
 
 interface ExtractedItem {
   item_name: string
@@ -47,6 +52,7 @@ interface ParsedReceipt {
   total_amount: number
   currency: string
   category: string
+  vault_space?: VaultSpace
   is_tax_deductible?: boolean
   items: ExtractedItem[]
 }
@@ -80,6 +86,7 @@ interface WarrantyRow {
     total_amount: number
     currency: string
     category?: string | null
+    vault_space?: VaultSpace | null
     is_tax_deductible: boolean
     file_path: string
   } | null
@@ -100,6 +107,7 @@ interface EditDraft {
   vat_amount: number
   total_amount: number
   currency: string
+  vault_space: VaultSpace
   is_tax_deductible: boolean
 }
 
@@ -120,7 +128,6 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-// Browser-native canvas compression: keeps 1600px max dimension & 82% JPEG quality so text stays sharp while shrinking 4MB photos to ~280KB
 async function compressReceiptImage(file: File): Promise<File> {
   const compressibleTypes = ['image/jpeg', 'image/png', 'image/webp']
   if (!compressibleTypes.includes(file.type) || file.size < 350 * 1024) {
@@ -198,7 +205,8 @@ export default function DashboardPage() {
   const [warranties, setWarranties] = useState<WarrantyRow[]>([])
   const [loadingList, setLoadingList] = useState(true)
 
-  // Search, status, sort & fiscal period filter state
+  // Space, search, status, sort & fiscal period filter state
+  const [spaceFilter, setSpaceFilter] = useState<SpaceFilter>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'active' | 'expiring' | 'expired' | 'receipt_only' | 'tax'
@@ -295,6 +303,11 @@ export default function DashboardPage() {
     return base.toISOString().split('T')[0]
   }
 
+  function matchesSpace(rowSpace?: VaultSpace | null): boolean {
+    if (spaceFilter === 'all') return true
+    return (rowSpace || 'personal') === spaceFilter
+  }
+
   function matchesPeriod(purchaseDate?: string): boolean {
     if (periodFilter === 'all') return true
     if (!purchaseDate) return false
@@ -332,7 +345,7 @@ export default function DashboardPage() {
     const { data, error } = await supabase
       .from('warranty_items')
       .select(
-        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, notes, receipts(merchant_name, seller_pan_vat, invoice_number, purchase_date, taxable_amount, vat_amount, total_amount, currency, category, is_tax_deductible, file_path)'
+        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, notes, receipts(merchant_name, seller_pan_vat, invoice_number, purchase_date, taxable_amount, vat_amount, total_amount, currency, category, vault_space, is_tax_deductible, file_path)'
       )
       .order('warranty_expires_at', { ascending: true })
 
@@ -430,6 +443,16 @@ export default function DashboardPage() {
               ? Number(data.taxable_amount)
               : Math.max(0, Number((total - vat).toFixed(2)))
 
+          const hasBusinessTaxSignals = Boolean(data.seller_pan_vat || vat > 0)
+          const defaultSpace: VaultSpace =
+            spaceFilter === 'business'
+              ? 'business'
+              : spaceFilter === 'personal'
+                ? 'personal'
+                : hasBusinessTaxSignals
+                  ? 'business'
+                  : 'personal'
+
           const previewUrl = currentFile.type.startsWith('image/')
             ? URL.createObjectURL(currentFile)
             : null
@@ -443,7 +466,8 @@ export default function DashboardPage() {
               invoice_number: data.invoice_number || '',
               taxable_amount: taxable,
               vat_amount: vat,
-              is_tax_deductible: Boolean(data.seller_pan_vat || vat > 0),
+              vault_space: defaultSpace,
+              is_tax_deductible: hasBusinessTaxSignals || defaultSpace === 'business',
               items: (data.items || []).map((item: ExtractedItem) => ({
                 ...item,
                 notes: '',
@@ -522,6 +546,7 @@ export default function DashboardPage() {
           total_amount: Number(draft.total_amount || 0),
           currency: draft.currency || 'NPR',
           category: draft.category || 'General',
+          vault_space: draft.vault_space || 'personal',
           is_tax_deductible: Boolean(draft.is_tax_deductible),
           file_path: filePath,
         })
@@ -564,7 +589,6 @@ export default function DashboardPage() {
     }
   }
 
-  // 1-Click Inline Tax-Deductible Toggle directly on a vault card
   async function handleToggleTaxStatus(w: WarrantyRow) {
     if (!w.receipts || togglingTaxReceiptId) return
     const nextValue = !w.receipts.is_tax_deductible
@@ -616,6 +640,7 @@ export default function DashboardPage() {
       vat_amount: vat,
       total_amount: total,
       currency: w.receipts?.currency || 'NPR',
+      vault_space: w.receipts?.vault_space || 'personal',
       is_tax_deductible: Boolean(w.receipts?.is_tax_deductible),
     })
   }
@@ -655,6 +680,7 @@ export default function DashboardPage() {
           taxable_amount: Number(editingItem.taxable_amount || 0),
           vat_amount: Number(editingItem.vat_amount || 0),
           total_amount: Number(editingItem.total_amount || 0),
+          vault_space: editingItem.vault_space,
           is_tax_deductible: editingItem.is_tax_deductible,
         })
         .eq('id', editingItem.receipt_id)
@@ -711,7 +737,6 @@ export default function DashboardPage() {
     }
   }
 
-  // 1-Click .ics Calendar Reminder Generator (14 days prior to warranty expiration)
   function handleDownloadCalendarReminder(w: WarrantyRow) {
     const expiry = new Date(w.warranty_expires_at)
     if (Number.isNaN(expiry.getTime())) return
@@ -764,7 +789,6 @@ export default function DashboardPage() {
     showToast('Calendar reminder (.ics) downloaded!')
   }
 
-  // 1-Click Warranty Claim ZIP Packet (Summary sheet + Original Receipt Proof)
   async function handleDownloadClaimPacket(w: WarrantyRow) {
     setDownloadingClaimId(w.id)
     try {
@@ -777,6 +801,7 @@ export default function DashboardPage() {
         '====================================================',
         '',
         `Item Name:         ${w.item_name}`,
+        `Vault Space:       ${(w.receipts?.vault_space || 'personal').toUpperCase()}`,
         `Serial Number:     ${w.serial_number || 'Not recorded'}`,
         `Purchase Date:     ${w.receipts?.purchase_date || 'Unknown'}`,
         `Warranty Period:   ${w.warranty_months} months`,
@@ -825,6 +850,7 @@ export default function DashboardPage() {
   function buildTaxCsvString(taxItems: WarrantyRow[]): string {
     const headers = [
       'Purchase Date',
+      'Vault Space',
       'Seller Name',
       'Seller PAN/VAT No',
       'Invoice No',
@@ -849,6 +875,7 @@ export default function DashboardPage() {
 
       return [
         w.receipts?.purchase_date || '',
+        (w.receipts?.vault_space || 'personal').toUpperCase(),
         `"${(w.receipts?.merchant_name || '').replace(/"/g, '""')}"`,
         `"${(w.receipts?.seller_pan_vat || '').replace(/"/g, '""')}"`,
         `"${(w.receipts?.invoice_number || '').replace(/"/g, '""')}"`,
@@ -869,10 +896,13 @@ export default function DashboardPage() {
 
   function handleExportTaxCsv() {
     const taxItems = warranties.filter(
-      (w) => w.receipts?.is_tax_deductible && matchesPeriod(w.receipts?.purchase_date)
+      (w) =>
+        w.receipts?.is_tax_deductible &&
+        matchesSpace(w.receipts?.vault_space) &&
+        matchesPeriod(w.receipts?.purchase_date)
     )
     if (taxItems.length === 0) {
-      showToast(`No tax-deductible items in ${PERIOD_RANGES[periodFilter].label}.`)
+      showToast(`No tax-deductible items in this view (${PERIOD_RANGES[periodFilter].label}).`)
       return
     }
 
@@ -882,7 +912,7 @@ export default function DashboardPage() {
 
     const link = document.createElement('a')
     link.href = url
-    link.download = `pan_vat_tax_report_${periodFilter}_${new Date().toISOString().split('T')[0]}.csv`
+    link.download = `pan_vat_tax_${spaceFilter}_${periodFilter}_${new Date().toISOString().split('T')[0]}.csv`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
@@ -891,17 +921,20 @@ export default function DashboardPage() {
 
   async function handleExportTaxZip() {
     const taxItems = warranties.filter(
-      (w) => w.receipts?.is_tax_deductible && matchesPeriod(w.receipts?.purchase_date)
+      (w) =>
+        w.receipts?.is_tax_deductible &&
+        matchesSpace(w.receipts?.vault_space) &&
+        matchesPeriod(w.receipts?.purchase_date)
     )
     if (taxItems.length === 0) {
-      showToast(`No tax-deductible items in ${PERIOD_RANGES[periodFilter].label}.`)
+      showToast(`No tax-deductible items in this view (${PERIOD_RANGES[periodFilter].label}).`)
       return
     }
 
     setExportingZip(true)
     try {
       const zip = new JSZip()
-      zip.file(`pan_vat_summary_${periodFilter}.csv`, buildTaxCsvString(taxItems))
+      zip.file(`pan_vat_summary_${spaceFilter}_${periodFilter}.csv`, buildTaxCsvString(taxItems))
 
       const receiptsFolder = zip.folder('receipt_proofs')
       const downloadedReceiptIds = new Set<string>()
@@ -932,7 +965,7 @@ export default function DashboardPage() {
       const url = URL.createObjectURL(zipBlob)
       const link = document.createElement('a')
       link.href = url
-      link.download = `pan_vat_bundle_${periodFilter}_${new Date().toISOString().split('T')[0]}.zip`
+      link.download = `pan_vat_bundle_${spaceFilter}_${periodFilter}_${new Date().toISOString().split('T')[0]}.zip`
       document.body.appendChild(link)
       link.click()
       document.body.removeChild(link)
@@ -965,20 +998,22 @@ export default function DashboardPage() {
       ? Math.round(((totalOriginalBytes - totalOptimizedBytes) / totalOriginalBytes) * 100)
       : 0
 
-  // Period-aware Summary Metrics
-  const periodWarranties = warranties.filter((w) => matchesPeriod(w.receipts?.purchase_date))
-  const activeWarrantyRows = periodWarranties.filter(
+  // Space & Period-aware Summary Metrics
+  const scopedWarranties = warranties.filter(
+    (w) => matchesSpace(w.receipts?.vault_space) && matchesPeriod(w.receipts?.purchase_date)
+  )
+  const activeWarrantyRows = scopedWarranties.filter(
     (w) => w.warranty_months > 0 && getDaysRemaining(w.warranty_expires_at) >= 0
   )
-  const expiringCount = periodWarranties.filter((w) => {
+  const expiringCount = scopedWarranties.filter((w) => {
     const d = getDaysRemaining(w.warranty_expires_at)
     return w.warranty_months > 0 && d >= 0 && d <= 30
   }).length
-  const taxRows = periodWarranties.filter((w) => w.receipts?.is_tax_deductible)
+  const taxRows = scopedWarranties.filter((w) => w.receipts?.is_tax_deductible)
   const reclaimableVatSummary = formatCurrencyTotals(taxRows, 'vat_amount')
 
   // Filter, search & sort logic
-  const filteredWarranties = periodWarranties
+  const filteredWarranties = scopedWarranties
     .filter((w) => {
       const daysLeft = getDaysRemaining(w.warranty_expires_at)
       const hasWarranty = w.warranty_months > 0
@@ -1037,23 +1072,51 @@ export default function DashboardPage() {
       </header>
 
       <main className="max-w-4xl mx-auto p-6 space-y-6">
-        {/* Fiscal Period Selector Bar */}
-        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border rounded-xl px-4 py-3 shadow-sm">
-          <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
-            <Calendar className="w-4 h-4 text-emerald-600" />
-            <span>Reporting & Tax Period:</span>
+        {/* Vault Space Switcher & Fiscal Period Selector Bar */}
+        <section className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white border rounded-xl px-4 py-3 shadow-sm">
+          {/* Space Switcher Pills */}
+          <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg self-start">
+            {[
+              { id: 'all', label: 'All Spaces', icon: null },
+              { id: 'personal', label: 'Personal', icon: User },
+              { id: 'business', label: 'Business', icon: Briefcase },
+            ].map((sp) => {
+              const Icon = sp.icon
+              const active = spaceFilter === sp.id
+              return (
+                <button
+                  key={sp.id}
+                  type="button"
+                  onClick={() => setSpaceFilter(sp.id as SpaceFilter)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition ${
+                    active
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {Icon && <Icon className="w-3.5 h-3.5 text-emerald-600" />}
+                  <span>{sp.label}</span>
+                </button>
+              )
+            })}
           </div>
-          <select
-            value={periodFilter}
-            onChange={(e) => setPeriodFilter(e.target.value as PeriodFilter)}
-            className="border rounded-lg px-3 py-1.5 text-sm bg-slate-50 font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
-          >
-            {Object.entries(PERIOD_RANGES).map(([key, cfg]) => (
-              <option key={key} value={key}>
-                {cfg.label}
-              </option>
-            ))}
-          </select>
+
+          {/* Fiscal Period Selector */}
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span className="text-xs font-medium text-slate-600">Period:</span>
+            <select
+              value={periodFilter}
+              onChange={(e) => setPeriodFilter(e.target.value as PeriodFilter)}
+              className="border rounded-lg px-3 py-1.5 text-xs bg-slate-50 font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
+            >
+              {Object.entries(PERIOD_RANGES).map(([key, cfg]) => (
+                <option key={key} value={key}>
+                  {cfg.label}
+                </option>
+              ))}
+            </select>
+          </div>
         </section>
 
         {/* Top Summary Stat Cards */}
@@ -1201,7 +1264,7 @@ export default function DashboardPage() {
             </p>
           )}
 
-          {/* Review Extracted Data Before Saving (Steps through batch queue) */}
+          {/* Review Extracted Data Before Saving */}
           {draft && (
             <div className="border-t pt-5 space-y-4">
               {draftQueue.length > 1 && (
@@ -1255,9 +1318,45 @@ export default function DashboardPage() {
 
                 {/* Editable Form Fields */}
                 <div className="md:col-span-2 space-y-4">
-                  <h3 className="font-medium text-xs text-slate-500 uppercase tracking-wider">
-                    Verify Extracted Details & Tax Info
-                  </h3>
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <h3 className="font-medium text-xs text-slate-500 uppercase tracking-wider">
+                      Verify Extracted Details & Space
+                    </h3>
+
+                    {/* Space Selector Pills inside Review */}
+                    <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-xs">
+                      <button
+                        type="button"
+                        onClick={() => updateCurrentDraft({ ...draft, vault_space: 'personal' })}
+                        className={`px-2.5 py-1 rounded-md font-medium flex items-center gap-1 ${
+                          (draft.vault_space || 'personal') === 'personal'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        <User className="w-3 h-3" />
+                        Personal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCurrentDraft({
+                            ...draft,
+                            vault_space: 'business',
+                            is_tax_deductible: true,
+                          })
+                        }
+                        className={`px-2.5 py-1 rounded-md font-medium flex items-center gap-1 ${
+                          draft.vault_space === 'business'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        <Briefcase className="w-3 h-3" />
+                        Business
+                      </button>
+                    </div>
+                  </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="sm:col-span-2">
@@ -1582,6 +1681,7 @@ export default function DashboardPage() {
                 const isExpired = hasWarranty && daysLeft < 0
                 const isExpiringSoon = hasWarranty && daysLeft >= 0 && daysLeft <= 30
                 const isTax = Boolean(w.receipts?.is_tax_deductible)
+                const space = w.receipts?.vault_space || 'personal'
 
                 return (
                   <div
@@ -1591,6 +1691,15 @@ export default function DashboardPage() {
                     <div className="space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-semibold text-slate-900">{w.item_name}</h3>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
+                            space === 'business'
+                              ? 'bg-purple-50 text-purple-700 border-purple-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {space === 'business' ? 'Business' : 'Personal'}
+                        </span>
                         <button
                           type="button"
                           onClick={() => handleToggleTaxStatus(w)}
@@ -1724,7 +1833,7 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between px-5 py-3.5 border-b">
               <h3 className="font-semibold text-sm flex items-center gap-2">
                 <Pencil className="w-4 h-4 text-emerald-600" />
-                Edit Vault Item, Notes & Tax Info
+                Edit Vault Item, Space & Tax Info
               </h3>
               <button
                 type="button"
@@ -1736,6 +1845,37 @@ export default function DashboardPage() {
             </div>
 
             <div className="p-5 space-y-3.5 text-sm">
+              {/* Vault Space Selector */}
+              <div>
+                <label className="text-xs font-medium text-slate-600">Vault Space</label>
+                <div className="grid grid-cols-2 gap-2 mt-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditingItem({ ...editingItem, vault_space: 'personal' })}
+                    className={`py-1.5 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                      editingItem.vault_space === 'personal'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <User className="w-3.5 h-3.5" />
+                    Personal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingItem({ ...editingItem, vault_space: 'business' })}
+                    className={`py-1.5 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                      editingItem.vault_space === 'business'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Briefcase className="w-3.5 h-3.5" />
+                    Business
+                  </button>
+                </div>
+              </div>
+
               <div>
                 <label className="text-xs font-medium text-slate-600">Item Name</label>
                 <input
