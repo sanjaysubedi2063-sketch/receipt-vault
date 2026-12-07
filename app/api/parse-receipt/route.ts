@@ -88,11 +88,15 @@ export async function POST(req: Request) {
             mimeType: file.type,
           },
         },
-        `Extract receipt or invoice details from this document and return valid JSON.
+        `Extract receipt or tax invoice details from this document and return valid JSON.
 Rules:
 1. Date Conversion: If the document shows a Nepali Bikram Sambat (BS) date (e.g., year 2080-2090 like 2083/08/12 or 08/12/2083), convert it accurately to the Gregorian (AD) date in YYYY-MM-DD format. If no date is readable, use ${todayAD}.
 2. Currency: Detect the currency code (e.g., NPR for Rs., USD for $, INR for Rs/INR). Default to NPR if it is a Nepali store/institution, otherwise USD.
-3. Warranty: If no explicit warranty period is printed, infer the standard manufacturer warranty in months (e.g., 12 for electronics/appliances, 24 for major appliances, 0 for tuition fees, groceries, restaurants, or services).`,
+3. Nepali PAN / VAT & Tax Split:
+   - Extract the seller's 9-digit PAN or VAT registration number into seller_pan_vat (leave empty string if not shown).
+   - Extract the invoice or bill number into invoice_number (leave empty string if not shown).
+   - If the invoice separates Taxable Amount and VAT (typically 13% in Nepal), populate taxable_amount and vat_amount. If it is a non-VAT PAN bill or general receipt without separate VAT, set vat_amount to 0 and taxable_amount to total_amount.
+4. Warranty: If no explicit warranty period is printed, infer the standard manufacturer warranty in months (e.g., 12 for electronics/appliances, 24 for major appliances, 0 for tuition fees, groceries, restaurants, or services).`,
       ],
       config: {
         responseMimeType: 'application/json',
@@ -100,9 +104,25 @@ Rules:
           type: Type.OBJECT,
           properties: {
             merchant_name: { type: Type.STRING },
+            seller_pan_vat: {
+              type: Type.STRING,
+              description: 'Seller 9-digit PAN or VAT registration number if printed',
+            },
+            invoice_number: {
+              type: Type.STRING,
+              description: 'Bill or tax invoice number if printed',
+            },
             purchase_date: {
               type: Type.STRING,
               description: 'Gregorian AD date in YYYY-MM-DD format',
+            },
+            taxable_amount: {
+              type: Type.NUMBER,
+              description: 'Subtotal before VAT',
+            },
+            vat_amount: {
+              type: Type.NUMBER,
+              description: 'VAT amount (e.g., 13% VAT on Nepali tax invoices, 0 if none)',
             },
             total_amount: { type: Type.NUMBER },
             currency: { type: Type.STRING },

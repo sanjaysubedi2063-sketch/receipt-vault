@@ -34,7 +34,11 @@ interface ExtractedItem {
 
 interface ParsedReceipt {
   merchant_name: string
+  seller_pan_vat?: string
+  invoice_number?: string
   purchase_date: string
+  taxable_amount?: number
+  vat_amount?: number
   total_amount: number
   currency: string
   category: string
@@ -51,7 +55,11 @@ interface WarrantyRow {
   warranty_expires_at: string
   receipts: {
     merchant_name: string
+    seller_pan_vat?: string | null
+    invoice_number?: string | null
     purchase_date: string
+    taxable_amount?: number | null
+    vat_amount?: number | null
     total_amount: number
     currency: string
     category?: string | null
@@ -67,7 +75,11 @@ interface EditDraft {
   serial_number: string
   warranty_months: number
   merchant_name: string
+  seller_pan_vat: string
+  invoice_number: string
   purchase_date: string
+  taxable_amount: number
+  vat_amount: number
   total_amount: number
   currency: string
   is_tax_deductible: boolean
@@ -162,7 +174,10 @@ export default function DashboardPage() {
   }
 
   // Sums unique receipt amounts grouped by currency (avoids double-counting multi-item receipts)
-  function formatCurrencyTotals(rows: WarrantyRow[]): string {
+  function formatCurrencyTotals(
+    rows: WarrantyRow[],
+    field: 'total_amount' | 'vat_amount' = 'total_amount'
+  ): string {
     const seenReceipts = new Set<string>()
     const totalsByCurrency = new Map<string, number>()
 
@@ -170,13 +185,15 @@ export default function DashboardPage() {
       if (!row.receipts || seenReceipts.has(row.receipt_id)) continue
       seenReceipts.add(row.receipt_id)
       const curr = (row.receipts.currency || 'NPR').toUpperCase()
-      const amt = Number(row.receipts.total_amount || 0)
-      totalsByCurrency.set(curr, (totalsByCurrency.get(curr) || 0) + amt)
+      const amt = Number(row.receipts[field] || 0)
+      if (amt > 0 || field === 'total_amount') {
+        totalsByCurrency.set(curr, (totalsByCurrency.get(curr) || 0) + amt)
+      }
     }
 
-    if (totalsByCurrency.size === 0) return 'NPR 0'
+    if (totalsByCurrency.size === 0) return field === 'vat_amount' ? '' : 'NPR 0'
     return Array.from(totalsByCurrency.entries())
-      .map(([curr, sum]) => `${curr} ${sum.toLocaleString()}`)
+      .map(([curr, sum]) => `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 2 })}`)
       .join(' • ')
   }
 
@@ -185,7 +202,7 @@ export default function DashboardPage() {
     const { data, error } = await supabase
       .from('warranty_items')
       .select(
-        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, receipts(merchant_name, purchase_date, total_amount, currency, category, is_tax_deductible, file_path)'
+        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, receipts(merchant_name, seller_pan_vat, invoice_number, purchase_date, taxable_amount, vat_amount, total_amount, currency, category, is_tax_deductible, file_path)'
       )
       .order('warranty_expires_at', { ascending: true })
 
@@ -246,7 +263,22 @@ export default function DashboardPage() {
         return
       }
       if (!res.ok) throw new Error(data.error || 'Failed to parse receipt')
-      setDraft({ ...data, is_tax_deductible: false })
+
+      const total = Number(data.total_amount || 0)
+      const vat = Number(data.vat_amount || 0)
+      const taxable =
+        data.taxable_amount !== undefined && data.taxable_amount !== null
+          ? Number(data.taxable_amount)
+          : Math.max(0, Number((total - vat).toFixed(2)))
+
+      setDraft({
+        ...data,
+        seller_pan_vat: data.seller_pan_vat || '',
+        invoice_number: data.invoice_number || '',
+        taxable_amount: taxable,
+        vat_amount: vat,
+        is_tax_deductible: Boolean(data.seller_pan_vat || vat > 0),
+      })
     } catch (err: any) {
       setErrorMsg(err.message)
     } finally {
@@ -274,8 +306,12 @@ export default function DashboardPage() {
         .insert({
           user_id: userId,
           merchant_name: draft.merchant_name,
+          seller_pan_vat: draft.seller_pan_vat?.trim() || null,
+          invoice_number: draft.invoice_number?.trim() || null,
           purchase_date: draft.purchase_date,
-          total_amount: draft.total_amount,
+          taxable_amount: Number(draft.taxable_amount || 0),
+          vat_amount: Number(draft.vat_amount || 0),
+          total_amount: Number(draft.total_amount || 0),
           currency: draft.currency || 'NPR',
           category: draft.category || 'General',
           is_tax_deductible: Boolean(draft.is_tax_deductible),
@@ -320,6 +356,13 @@ export default function DashboardPage() {
   }
 
   function openEditModal(w: WarrantyRow) {
+    const total = Number(w.receipts?.total_amount ?? 0)
+    const vat = Number(w.receipts?.vat_amount ?? 0)
+    const taxable =
+      w.receipts?.taxable_amount !== undefined && w.receipts?.taxable_amount !== null
+        ? Number(w.receipts.taxable_amount)
+        : Math.max(0, Number((total - vat).toFixed(2)))
+
     setEditingItem({
       id: w.id,
       receipt_id: w.receipt_id,
@@ -327,8 +370,12 @@ export default function DashboardPage() {
       serial_number: w.serial_number || '',
       warranty_months: w.warranty_months,
       merchant_name: w.receipts?.merchant_name || '',
+      seller_pan_vat: w.receipts?.seller_pan_vat || '',
+      invoice_number: w.receipts?.invoice_number || '',
       purchase_date: w.receipts?.purchase_date || new Date().toISOString().split('T')[0],
-      total_amount: w.receipts?.total_amount ?? 0,
+      taxable_amount: taxable,
+      vat_amount: vat,
+      total_amount: total,
       currency: w.receipts?.currency || 'NPR',
       is_tax_deductible: Boolean(w.receipts?.is_tax_deductible),
     })
@@ -362,7 +409,11 @@ export default function DashboardPage() {
         .from('receipts')
         .update({
           merchant_name: editingItem.merchant_name.trim(),
+          seller_pan_vat: editingItem.seller_pan_vat.trim() || null,
+          invoice_number: editingItem.invoice_number.trim() || null,
           purchase_date: editingItem.purchase_date,
+          taxable_amount: Number(editingItem.taxable_amount || 0),
+          vat_amount: Number(editingItem.vat_amount || 0),
           total_amount: Number(editingItem.total_amount || 0),
           is_tax_deductible: editingItem.is_tax_deductible,
         })
@@ -423,27 +474,44 @@ export default function DashboardPage() {
   function buildTaxCsvString(taxItems: WarrantyRow[]): string {
     const headers = [
       'Purchase Date',
-      'Merchant',
+      'Seller Name',
+      'Seller PAN/VAT No',
+      'Invoice No',
       'Item Name',
       'Serial Number',
       'Category',
-      'Receipt Total',
+      'Taxable Amount',
+      'VAT Amount',
+      'Total Amount',
       'Currency',
       'Warranty Months',
       'Fiscal Period',
     ]
 
-    const rows = taxItems.map((w) => [
-      w.receipts?.purchase_date || '',
-      `"${(w.receipts?.merchant_name || '').replace(/"/g, '""')}"`,
-      `"${w.item_name.replace(/"/g, '""')}"`,
-      `"${(w.serial_number || '').replace(/"/g, '""')}"`,
-      `"${(w.receipts?.category || 'General').replace(/"/g, '""')}"`,
-      w.receipts?.total_amount ?? 0,
-      w.receipts?.currency || 'NPR',
-      w.warranty_months,
-      `"${PERIOD_RANGES[periodFilter].label}"`,
-    ])
+    const rows = taxItems.map((w) => {
+      const total = Number(w.receipts?.total_amount ?? 0)
+      const vat = Number(w.receipts?.vat_amount ?? 0)
+      const taxable =
+        w.receipts?.taxable_amount !== undefined && w.receipts?.taxable_amount !== null
+          ? Number(w.receipts.taxable_amount)
+          : Math.max(0, Number((total - vat).toFixed(2)))
+
+      return [
+        w.receipts?.purchase_date || '',
+        `"${(w.receipts?.merchant_name || '').replace(/"/g, '""')}"`,
+        `"${(w.receipts?.seller_pan_vat || '').replace(/"/g, '""')}"`,
+        `"${(w.receipts?.invoice_number || '').replace(/"/g, '""')}"`,
+        `"${w.item_name.replace(/"/g, '""')}"`,
+        `"${(w.serial_number || '').replace(/"/g, '""')}"`,
+        `"${(w.receipts?.category || 'General').replace(/"/g, '""')}"`,
+        taxable,
+        vat,
+        total,
+        w.receipts?.currency || 'NPR',
+        w.warranty_months,
+        `"${PERIOD_RANGES[periodFilter].label}"`,
+      ]
+    })
 
     return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n')
   }
@@ -463,7 +531,7 @@ export default function DashboardPage() {
 
     const link = document.createElement('a')
     link.href = url
-    link.download = `tax_deductible_${periodFilter}_${new Date().toISOString().split('T')[0]}.csv`
+    link.download = `pan_vat_tax_report_${periodFilter}_${new Date().toISOString().split('T')[0]}.csv`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
@@ -482,7 +550,7 @@ export default function DashboardPage() {
     setExportingZip(true)
     try {
       const zip = new JSZip()
-      zip.file(`tax_summary_${periodFilter}.csv`, buildTaxCsvString(taxItems))
+      zip.file(`pan_vat_summary_${periodFilter}.csv`, buildTaxCsvString(taxItems))
 
       const receiptsFolder = zip.folder('receipt_proofs')
       const downloadedReceiptIds = new Set<string>()
@@ -499,20 +567,26 @@ export default function DashboardPage() {
         const safeMerchant = (item.receipts?.merchant_name || 'Receipt')
           .replace(/[^a-zA-Z0-9_-]/g, '_')
           .slice(0, 30)
+        const panTag = item.receipts?.seller_pan_vat
+          ? `_PAN${item.receipts.seller_pan_vat.replace(/[^0-9]/g, '')}`
+          : ''
         const safeDate = item.receipts?.purchase_date || 'undated'
-        receiptsFolder?.file(`${safeDate}_${safeMerchant}_${item.receipt_id.slice(0, 6)}.${ext}`, data)
+        receiptsFolder?.file(
+          `${safeDate}_${safeMerchant}${panTag}_${item.receipt_id.slice(0, 6)}.${ext}`,
+          data
+        )
       }
 
       const zipBlob = await zip.generateAsync({ type: 'blob' })
       const url = URL.createObjectURL(zipBlob)
       const link = document.createElement('a')
       link.href = url
-      link.download = `tax_bundle_${periodFilter}_${new Date().toISOString().split('T')[0]}.zip`
+      link.download = `pan_vat_bundle_${periodFilter}_${new Date().toISOString().split('T')[0]}.zip`
       document.body.appendChild(link)
       link.click()
       document.body.removeChild(link)
       URL.revokeObjectURL(url)
-      showToast('Tax CSV + Receipt Proofs ZIP downloaded!')
+      showToast('PAN/VAT CSV + Receipt Proofs ZIP downloaded!')
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to generate ZIP archive.')
     } finally {
@@ -542,15 +616,19 @@ export default function DashboardPage() {
     return w.warranty_months > 0 && d >= 0 && d <= 30
   }).length
   const taxRows = periodWarranties.filter((w) => w.receipts?.is_tax_deductible)
+  const reclaimableVatSummary = formatCurrencyTotals(taxRows, 'vat_amount')
 
   // Filter & search logic
   const filteredWarranties = periodWarranties.filter((w) => {
     const daysLeft = getDaysRemaining(w.warranty_expires_at)
     const hasWarranty = w.warranty_months > 0
+    const q = searchQuery.toLowerCase()
     const matchesSearch =
-      w.item_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (w.receipts?.merchant_name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (w.serial_number || '').toLowerCase().includes(searchQuery.toLowerCase())
+      w.item_name.toLowerCase().includes(q) ||
+      (w.receipts?.merchant_name || '').toLowerCase().includes(q) ||
+      (w.serial_number || '').toLowerCase().includes(q) ||
+      (w.receipts?.seller_pan_vat || '').toLowerCase().includes(q) ||
+      (w.receipts?.invoice_number || '').toLowerCase().includes(q)
 
     if (!matchesSearch) return false
     if (statusFilter === 'active') return hasWarranty && daysLeft > 30
@@ -635,12 +713,13 @@ export default function DashboardPage() {
               </p>
               <p className="text-xs text-slate-500 mt-1">
                 {taxRows.length} record{taxRows.length === 1 ? '' : 's'}
+                {reclaimableVatSummary ? ` • VAT: ${reclaimableVatSummary}` : ''}
               </p>
             </div>
             <div className="flex flex-col gap-1.5 shrink-0">
               <button
                 onClick={handleExportTaxCsv}
-                title="Download Tax CSV"
+                title="Download PAN/VAT Tax CSV"
                 className="px-2.5 py-1.5 rounded-lg border text-xs font-medium text-slate-700 hover:bg-slate-100 flex items-center gap-1"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -649,7 +728,7 @@ export default function DashboardPage() {
               <button
                 onClick={handleExportTaxZip}
                 disabled={exportingZip}
-                title="Download Tax CSV + All Receipt Files (ZIP)"
+                title="Download PAN/VAT CSV + All Receipt Files (ZIP)"
                 className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-1"
               >
                 {exportingZip ? (
@@ -668,7 +747,7 @@ export default function DashboardPage() {
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-semibold flex items-center gap-2">
               <Plus className="w-5 h-5 text-emerald-600" />
-              Add New Receipt or Invoice
+              Add New Receipt or Tax Invoice
             </h2>
             <span className="text-xs text-slate-400">JPG, PNG, WEBP, or PDF (Max 10MB)</span>
           </div>
@@ -750,15 +829,33 @@ export default function DashboardPage() {
               {/* Editable Form Fields */}
               <div className="md:col-span-2 space-y-4">
                 <h3 className="font-medium text-xs text-slate-500 uppercase tracking-wider">
-                  Verify Extracted Details
+                  Verify Extracted Details & Tax Info
                 </h3>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="sm:col-span-2">
-                    <label className="text-xs text-slate-500">Store / Merchant</label>
+                    <label className="text-xs text-slate-500">Store / Seller Name</label>
                     <input
                       value={draft.merchant_name}
                       onChange={(e) => setDraft({ ...draft, merchant_name: e.target.value })}
+                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-500">Seller PAN / VAT No. (9 digits)</label>
+                    <input
+                      placeholder="e.g. 601234567"
+                      value={draft.seller_pan_vat || ''}
+                      onChange={(e) => setDraft({ ...draft, seller_pan_vat: e.target.value })}
+                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-500">Invoice / Bill No.</label>
+                    <input
+                      placeholder="e.g. TI-2083-0041"
+                      value={draft.invoice_number || ''}
+                      onChange={(e) => setDraft({ ...draft, invoice_number: e.target.value })}
                       className="w-full border rounded-lg px-3 py-1.5 text-sm"
                     />
                   </div>
@@ -772,7 +869,70 @@ export default function DashboardPage() {
                     />
                   </div>
                   <div>
-                    <label className="text-xs text-slate-500">Total ({draft.currency || 'NPR'})</label>
+                    <label className="text-xs text-slate-500">
+                      Taxable Subtotal ({draft.currency || 'NPR'})
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      placeholder="0"
+                      value={draft.taxable_amount === 0 ? '' : draft.taxable_amount ?? ''}
+                      onChange={(e) => {
+                        const taxable = e.target.value === '' ? 0 : Number(e.target.value)
+                        const vat = Number(draft.vat_amount || 0)
+                        setDraft({
+                          ...draft,
+                          taxable_amount: taxable,
+                          total_amount: Number((taxable + vat).toFixed(2)),
+                        })
+                      }}
+                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs text-slate-500">
+                        VAT Amount ({draft.currency || 'NPR'})
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const taxable = Number(draft.taxable_amount || 0)
+                          const vat13 = Number((taxable * 0.13).toFixed(2))
+                          setDraft({
+                            ...draft,
+                            vat_amount: vat13,
+                            total_amount: Number((taxable + vat13).toFixed(2)),
+                          })
+                        }}
+                        className="text-[11px] text-blue-600 hover:underline font-medium"
+                      >
+                        Calc 13%
+                      </button>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      placeholder="0"
+                      value={draft.vat_amount === 0 ? '' : draft.vat_amount ?? ''}
+                      onChange={(e) => {
+                        const vat = e.target.value === '' ? 0 : Number(e.target.value)
+                        const taxable = Number(draft.taxable_amount || 0)
+                        setDraft({
+                          ...draft,
+                          vat_amount: vat,
+                          total_amount: Number((taxable + vat).toFixed(2)),
+                        })
+                      }}
+                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-500">
+                      Grand Total ({draft.currency || 'NPR'})
+                    </label>
                     <input
                       type="number"
                       min={0}
@@ -783,7 +943,7 @@ export default function DashboardPage() {
                         const raw = e.target.value
                         setDraft({ ...draft, total_amount: raw === '' ? 0 : Number(raw) })
                       }}
-                      className="w-full border rounded-lg px-3 py-1.5 text-sm"
+                      className="w-full border rounded-lg px-3 py-1.5 text-sm font-semibold"
                     />
                   </div>
                 </div>
@@ -859,7 +1019,7 @@ export default function DashboardPage() {
                     onChange={(e) => setDraft({ ...draft, is_tax_deductible: e.target.checked })}
                     className="rounded border-slate-300"
                   />
-                  Mark as business / tax-deductible expense
+                  Mark as business / PAN-VAT tax-deductible expense
                 </label>
 
                 <div className="flex gap-2">
@@ -893,11 +1053,11 @@ export default function DashboardPage() {
               Your Protected Vault ({filteredWarranties.length})
             </h2>
 
-            <div className="relative w-full sm:w-64">
+            <div className="relative w-full sm:w-72">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
-                placeholder="Search item, store, or serial..."
+                placeholder="Search item, store, PAN, or serial..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full bg-white border rounded-lg pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
@@ -956,11 +1116,20 @@ export default function DashboardPage() {
                             Tax Deductible
                           </span>
                         )}
+                        {w.receipts?.seller_pan_vat && (
+                          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                            PAN/VAT: {w.receipts.seller_pan_vat}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-500">
                         {w.receipts?.merchant_name} • Purchased {w.receipts?.purchase_date}
+                        {w.receipts?.invoice_number ? ` • Bill #${w.receipts.invoice_number}` : ''}
                         {w.receipts?.total_amount
                           ? ` • ${w.receipts.currency} ${w.receipts.total_amount}`
+                          : ''}
+                        {Number(w.receipts?.vat_amount || 0) > 0
+                          ? ` (incl. VAT ${w.receipts?.vat_amount})`
                           : ''}
                         {hasWarranty ? ` • ${w.warranty_months} mo warranty` : ''}
                         {w.serial_number ? ` • S/N: ${w.serial_number}` : ''}
@@ -992,7 +1161,7 @@ export default function DashboardPage() {
 
                       <button
                         onClick={() => openEditModal(w)}
-                        title="Edit Item Details"
+                        title="Edit Item & Tax Details"
                         className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border"
                       >
                         <Pencil className="w-4 h-4" />
@@ -1032,12 +1201,12 @@ export default function DashboardPage() {
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleUpdateSavedItem}
-            className="bg-white rounded-xl max-w-md w-full overflow-hidden shadow-xl"
+            className="bg-white rounded-xl max-w-md w-full overflow-hidden shadow-xl max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between px-5 py-3.5 border-b">
               <h3 className="font-semibold text-sm flex items-center gap-2">
                 <Pencil className="w-4 h-4 text-emerald-600" />
-                Edit Vault Item
+                Edit Vault Item & PAN/VAT Info
               </h3>
               <button
                 type="button"
@@ -1089,7 +1258,7 @@ export default function DashboardPage() {
               </div>
 
               <div>
-                <label className="text-xs font-medium text-slate-600">Store / Merchant</label>
+                <label className="text-xs font-medium text-slate-600">Store / Seller Name</label>
                 <input
                   required
                   value={editingItem.merchant_name}
@@ -1098,6 +1267,31 @@ export default function DashboardPage() {
                   }
                   className="w-full border rounded-lg px-3 py-1.5 mt-1"
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Seller PAN / VAT No.</label>
+                  <input
+                    placeholder="9-digit PAN/VAT"
+                    value={editingItem.seller_pan_vat}
+                    onChange={(e) =>
+                      setEditingItem({ ...editingItem, seller_pan_vat: e.target.value })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">Invoice / Bill No.</label>
+                  <input
+                    placeholder="Optional"
+                    value={editingItem.invoice_number}
+                    onChange={(e) =>
+                      setEditingItem({ ...editingItem, invoice_number: e.target.value })
+                    }
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1115,7 +1309,66 @@ export default function DashboardPage() {
                 </div>
                 <div>
                   <label className="text-xs font-medium text-slate-600">
-                    Total ({editingItem.currency})
+                    Taxable ({editingItem.currency})
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={editingItem.taxable_amount}
+                    onChange={(e) => {
+                      const taxable = Number(e.target.value || 0)
+                      setEditingItem({
+                        ...editingItem,
+                        taxable_amount: taxable,
+                        total_amount: Number((taxable + editingItem.vat_amount).toFixed(2)),
+                      })
+                    }}
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-slate-600">
+                      VAT ({editingItem.currency})
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const vat13 = Number((editingItem.taxable_amount * 0.13).toFixed(2))
+                        setEditingItem({
+                          ...editingItem,
+                          vat_amount: vat13,
+                          total_amount: Number((editingItem.taxable_amount + vat13).toFixed(2)),
+                        })
+                      }}
+                      className="text-[11px] text-blue-600 hover:underline font-medium"
+                    >
+                      Calc 13%
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={editingItem.vat_amount}
+                    onChange={(e) => {
+                      const vat = Number(e.target.value || 0)
+                      setEditingItem({
+                        ...editingItem,
+                        vat_amount: vat,
+                        total_amount: Number((editingItem.taxable_amount + vat).toFixed(2)),
+                      })
+                    }}
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600">
+                    Grand Total ({editingItem.currency})
                   </label>
                   <input
                     type="number"
@@ -1128,7 +1381,7 @@ export default function DashboardPage() {
                         total_amount: Number(e.target.value || 0),
                       })
                     }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1 font-semibold"
                   />
                 </div>
               </div>
@@ -1142,7 +1395,7 @@ export default function DashboardPage() {
                   }
                   className="rounded border-slate-300"
                 />
-                Mark as business / tax-deductible expense
+                Mark as business / PAN-VAT tax-deductible expense
               </label>
             </div>
 
