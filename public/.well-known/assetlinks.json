@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "np.com.sanjaysubedi.vault.twa",
+        "sha256_cert_fingerprints": ["BB:F6:25:23:F0:17:17:3D:53:5F:9C:B4:67:1B:75:35:13:E0:AE:E9:BA:2C:40:E4:08:AA:BC:78:35:27:B1:E3"]
+      }
+    }]
