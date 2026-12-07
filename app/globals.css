@@ -1,4 +1,6 @@
-﻿@media print {
+﻿@import "tailwindcss";
+
+@media print {
   body * {
     visibility: hidden;
   }
