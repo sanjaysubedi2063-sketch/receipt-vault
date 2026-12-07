@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useRouter } from 'next/navigation'
+import JSZip from 'jszip'
 import {
   Upload,
   ShieldCheck,
@@ -21,6 +22,8 @@ import {
   CheckCircle2,
   Camera,
   Pencil,
+  Archive,
+  Calendar,
 } from 'lucide-react'
 
 interface ExtractedItem {
@@ -51,6 +54,7 @@ interface WarrantyRow {
     purchase_date: string
     total_amount: number
     currency: string
+    category?: string | null
     is_tax_deductible: boolean
     file_path: string
   } | null
@@ -69,6 +73,16 @@ interface EditDraft {
   is_tax_deductible: boolean
 }
 
+type PeriodFilter = 'all' | 'fy_2083_84' | 'fy_2082_83' | 'ad_2026' | 'ad_2025'
+
+const PERIOD_RANGES: Record<PeriodFilter, { label: string; start?: string; end?: string }> = {
+  all: { label: 'All Time' },
+  fy_2083_84: { label: 'Nepali FY 2083/84', start: '2026-07-17', end: '2027-07-16' },
+  fy_2082_83: { label: 'Nepali FY 2082/83', start: '2025-07-17', end: '2026-07-16' },
+  ad_2026: { label: 'Year 2026 (AD)', start: '2026-01-01', end: '2026-12-31' },
+  ad_2025: { label: 'Year 2025 (AD)', start: '2025-01-01', end: '2025-12-31' },
+}
+
 export default function DashboardPage() {
   const supabase = createClient()
   const router = useRouter()
@@ -79,11 +93,12 @@ export default function DashboardPage() {
   const [warranties, setWarranties] = useState<WarrantyRow[]>([])
   const [loadingList, setLoadingList] = useState(true)
 
-  // Search & filter state
+  // Search, status & fiscal period filter state
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'active' | 'expiring' | 'expired' | 'receipt_only' | 'tax'
   >('all')
+  const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all')
 
   // Upload & AI extraction state
   const [file, setFile] = useState<File | null>(null)
@@ -103,6 +118,9 @@ export default function DashboardPage() {
   // Edit saved item modal state
   const [editingItem, setEditingItem] = useState<EditDraft | null>(null)
   const [updatingItem, setUpdatingItem] = useState(false)
+
+  // ZIP export state
+  const [exportingZip, setExportingZip] = useState(false)
 
   useEffect(() => {
     async function init() {
@@ -134,12 +152,40 @@ export default function DashboardPage() {
     return base.toISOString().split('T')[0]
   }
 
+  function matchesPeriod(purchaseDate?: string): boolean {
+    if (periodFilter === 'all') return true
+    if (!purchaseDate) return false
+    const range = PERIOD_RANGES[periodFilter]
+    if (range.start && purchaseDate < range.start) return false
+    if (range.end && purchaseDate > range.end) return false
+    return true
+  }
+
+  // Sums unique receipt amounts grouped by currency (avoids double-counting multi-item receipts)
+  function formatCurrencyTotals(rows: WarrantyRow[]): string {
+    const seenReceipts = new Set<string>()
+    const totalsByCurrency = new Map<string, number>()
+
+    for (const row of rows) {
+      if (!row.receipts || seenReceipts.has(row.receipt_id)) continue
+      seenReceipts.add(row.receipt_id)
+      const curr = (row.receipts.currency || 'NPR').toUpperCase()
+      const amt = Number(row.receipts.total_amount || 0)
+      totalsByCurrency.set(curr, (totalsByCurrency.get(curr) || 0) + amt)
+    }
+
+    if (totalsByCurrency.size === 0) return 'NPR 0'
+    return Array.from(totalsByCurrency.entries())
+      .map(([curr, sum]) => `${curr} ${sum.toLocaleString()}`)
+      .join(' • ')
+  }
+
   async function fetchWarranties() {
     setLoadingList(true)
     const { data, error } = await supabase
       .from('warranty_items')
       .select(
-        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, receipts(merchant_name, purchase_date, total_amount, currency, is_tax_deductible, file_path)'
+        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, receipts(merchant_name, purchase_date, total_amount, currency, category, is_tax_deductible, file_path)'
       )
       .order('warranty_expires_at', { ascending: true })
 
@@ -374,36 +420,104 @@ export default function DashboardPage() {
     }
   }
 
-  function handleExportTaxCsv() {
-    const taxItems = warranties.filter((w) => w.receipts?.is_tax_deductible)
-    if (taxItems.length === 0) {
-      showToast('No tax-deductible items to export yet.')
-      return
-    }
+  function buildTaxCsvString(taxItems: WarrantyRow[]): string {
+    const headers = [
+      'Purchase Date',
+      'Merchant',
+      'Item Name',
+      'Serial Number',
+      'Category',
+      'Receipt Total',
+      'Currency',
+      'Warranty Months',
+      'Fiscal Period',
+    ]
 
-    const headers = ['Item Name', 'Merchant', 'Purchase Date', 'Amount', 'Currency', 'Warranty Months']
     const rows = taxItems.map((w) => [
-      `"${w.item_name.replace(/"/g, '""')}"`,
-      `"${(w.receipts?.merchant_name || '').replace(/"/g, '""')}"`,
       w.receipts?.purchase_date || '',
+      `"${(w.receipts?.merchant_name || '').replace(/"/g, '""')}"`,
+      `"${w.item_name.replace(/"/g, '""')}"`,
+      `"${(w.serial_number || '').replace(/"/g, '""')}"`,
+      `"${(w.receipts?.category || 'General').replace(/"/g, '""')}"`,
       w.receipts?.total_amount ?? 0,
       w.receipts?.currency || 'NPR',
       w.warranty_months,
+      `"${PERIOD_RANGES[periodFilter].label}"`,
     ])
 
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      [headers.join(','), ...rows.map((r) => r.join(','))].join('\n')
+    return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n')
+  }
+
+  function handleExportTaxCsv() {
+    const taxItems = warranties.filter(
+      (w) => w.receipts?.is_tax_deductible && matchesPeriod(w.receipts?.purchase_date)
+    )
+    if (taxItems.length === 0) {
+      showToast(`No tax-deductible items in ${PERIOD_RANGES[periodFilter].label}.`)
+      return
+    }
+
+    const csvText = buildTaxCsvString(taxItems)
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
 
     const link = document.createElement('a')
-    link.setAttribute('href', encodeURI(csvContent))
-    link.setAttribute(
-      'download',
-      `tax_deductible_receipts_${new Date().toISOString().split('T')[0]}.csv`
-    )
+    link.href = url
+    link.download = `tax_deductible_${periodFilter}_${new Date().toISOString().split('T')[0]}.csv`
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+  }
+
+  async function handleExportTaxZip() {
+    const taxItems = warranties.filter(
+      (w) => w.receipts?.is_tax_deductible && matchesPeriod(w.receipts?.purchase_date)
+    )
+    if (taxItems.length === 0) {
+      showToast(`No tax-deductible items in ${PERIOD_RANGES[periodFilter].label}.`)
+      return
+    }
+
+    setExportingZip(true)
+    try {
+      const zip = new JSZip()
+      zip.file(`tax_summary_${periodFilter}.csv`, buildTaxCsvString(taxItems))
+
+      const receiptsFolder = zip.folder('receipt_proofs')
+      const downloadedReceiptIds = new Set<string>()
+
+      for (const item of taxItems) {
+        const filePath = item.receipts?.file_path
+        if (!filePath || downloadedReceiptIds.has(item.receipt_id)) continue
+        downloadedReceiptIds.add(item.receipt_id)
+
+        const { data, error } = await supabase.storage.from('receipts').download(filePath)
+        if (error || !data) continue
+
+        const ext = filePath.split('.').pop() || 'jpg'
+        const safeMerchant = (item.receipts?.merchant_name || 'Receipt')
+          .replace(/[^a-zA-Z0-9_-]/g, '_')
+          .slice(0, 30)
+        const safeDate = item.receipts?.purchase_date || 'undated'
+        receiptsFolder?.file(`${safeDate}_${safeMerchant}_${item.receipt_id.slice(0, 6)}.${ext}`, data)
+      }
+
+      const zipBlob = await zip.generateAsync({ type: 'blob' })
+      const url = URL.createObjectURL(zipBlob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `tax_bundle_${periodFilter}_${new Date().toISOString().split('T')[0]}.zip`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(url)
+      showToast('Tax CSV + Receipt Proofs ZIP downloaded!')
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to generate ZIP archive.')
+    } finally {
+      setExportingZip(false)
+    }
   }
 
   async function handleLogout() {
@@ -418,18 +532,19 @@ export default function DashboardPage() {
     return Math.ceil(diffTime / (1000 * 60 * 60 * 24))
   }
 
-  // Summary Metrics
-  const activeCount = warranties.filter(
+  // Period-aware Summary Metrics
+  const periodWarranties = warranties.filter((w) => matchesPeriod(w.receipts?.purchase_date))
+  const activeWarrantyRows = periodWarranties.filter(
     (w) => w.warranty_months > 0 && getDaysRemaining(w.warranty_expires_at) >= 0
-  ).length
-  const expiringCount = warranties.filter((w) => {
+  )
+  const expiringCount = periodWarranties.filter((w) => {
     const d = getDaysRemaining(w.warranty_expires_at)
     return w.warranty_months > 0 && d >= 0 && d <= 30
   }).length
-  const taxCount = warranties.filter((w) => w.receipts?.is_tax_deductible).length
+  const taxRows = periodWarranties.filter((w) => w.receipts?.is_tax_deductible)
 
   // Filter & search logic
-  const filteredWarranties = warranties.filter((w) => {
+  const filteredWarranties = periodWarranties.filter((w) => {
     const daysLeft = getDaysRemaining(w.warranty_expires_at)
     const hasWarranty = w.warranty_months > 0
     const matchesSearch =
@@ -475,28 +590,76 @@ export default function DashboardPage() {
       </header>
 
       <main className="max-w-4xl mx-auto p-6 space-y-6">
+        {/* Fiscal Period Selector Bar */}
+        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border rounded-xl px-4 py-3 shadow-sm">
+          <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
+            <Calendar className="w-4 h-4 text-emerald-600" />
+            <span>Reporting & Tax Period:</span>
+          </div>
+          <select
+            value={periodFilter}
+            onChange={(e) => setPeriodFilter(e.target.value as PeriodFilter)}
+            className="border rounded-lg px-3 py-1.5 text-sm bg-slate-50 font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
+          >
+            {Object.entries(PERIOD_RANGES).map(([key, cfg]) => (
+              <option key={key} value={key}>
+                {cfg.label}
+              </option>
+            ))}
+          </select>
+        </section>
+
         {/* Top Summary Stat Cards */}
         <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white border rounded-xl p-4 shadow-sm">
-            <p className="text-xs font-medium text-slate-500 uppercase">Active Warranties</p>
-            <p className="text-2xl font-bold text-slate-900 mt-1">{activeCount}</p>
+            <p className="text-xs font-medium text-slate-500 uppercase">Active Protected Value</p>
+            <p className="text-xl font-bold text-slate-900 mt-1">
+              {formatCurrencyTotals(activeWarrantyRows)}
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              {activeWarrantyRows.length} active item{activeWarrantyRows.length === 1 ? '' : 's'}
+            </p>
           </div>
+
           <div className="bg-white border rounded-xl p-4 shadow-sm">
             <p className="text-xs font-medium text-amber-600 uppercase">Expiring Within 30 Days</p>
             <p className="text-2xl font-bold text-amber-700 mt-1">{expiringCount}</p>
+            <p className="text-xs text-slate-500 mt-1">30d / 7d / 1d email alerts active</p>
           </div>
-          <div className="bg-white border rounded-xl p-4 shadow-sm flex items-center justify-between">
+
+          <div className="bg-white border rounded-xl p-4 shadow-sm flex items-start justify-between gap-2">
             <div>
-              <p className="text-xs font-medium text-blue-600 uppercase">Tax-Deductible Records</p>
-              <p className="text-2xl font-bold text-slate-900 mt-1">{taxCount}</p>
+              <p className="text-xs font-medium text-blue-600 uppercase">Tax-Deductible Spend</p>
+              <p className="text-xl font-bold text-slate-900 mt-1">
+                {formatCurrencyTotals(taxRows)}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                {taxRows.length} record{taxRows.length === 1 ? '' : 's'}
+              </p>
             </div>
-            <button
-              onClick={handleExportTaxCsv}
-              title="Download Tax CSV"
-              className="p-2 rounded-lg border text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-            >
-              <Download className="w-4 h-4" />
-            </button>
+            <div className="flex flex-col gap-1.5 shrink-0">
+              <button
+                onClick={handleExportTaxCsv}
+                title="Download Tax CSV"
+                className="px-2.5 py-1.5 rounded-lg border text-xs font-medium text-slate-700 hover:bg-slate-100 flex items-center gap-1"
+              >
+                <Download className="w-3.5 h-3.5" />
+                CSV
+              </button>
+              <button
+                onClick={handleExportTaxZip}
+                disabled={exportingZip}
+                title="Download Tax CSV + All Receipt Files (ZIP)"
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-1"
+              >
+                {exportingZip ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Archive className="w-3.5 h-3.5" />
+                )}
+                ZIP
+              </button>
+            </div>
           </div>
         </section>
 
@@ -770,7 +933,7 @@ export default function DashboardPage() {
             <p className="text-sm text-slate-500">Loading your vault...</p>
           ) : filteredWarranties.length === 0 ? (
             <div className="bg-white border rounded-xl p-8 text-center text-slate-500 text-sm">
-              No matching records found.
+              No matching records found for {PERIOD_RANGES[periodFilter].label}.
             </div>
           ) : (
             <div className="grid gap-3">
