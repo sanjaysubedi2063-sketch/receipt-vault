@@ -9,9 +9,10 @@ interface ExpiringItemRow {
   user_id: string
   item_name: string
   serial_number: string | null
-  warranty_expires_at: string
+  expires_at: string
   last_reminded_tier: number | null
-  tier: 30 | 7 | 1
+  tier: 30 | 7 | 2 | 1
+  kind: 'warranty' | 'return'
   merchant_name: string
 }
 
@@ -63,12 +64,42 @@ export async function GET(req: Request) {
           user_id: row.user_id,
           item_name: row.item_name,
           serial_number: row.serial_number,
-          warranty_expires_at: row.warranty_expires_at,
+          expires_at: row.warranty_expires_at,
           last_reminded_tier: row.last_reminded_tier,
           tier,
+          kind: 'warranty',
           merchant_name: merchant,
         })
       }
+    }
+
+    // Also alert 2 days before a store return window closes
+    const returnTargetStr = getTargetDateStr(2)
+    const { data: returnRows, error: returnErr } = await supabaseAdmin
+      .from('warranty_items')
+      .select('id, user_id, item_name, serial_number, return_expires_at, last_reminded_tier, receipts(merchant_name)')
+      .gt('return_window_days', 0)
+      .eq('return_expires_at', returnTargetStr)
+
+    if (returnErr) throw returnErr
+
+    for (const row of returnRows || []) {
+      if (row.last_reminded_tier === 2) continue
+      const merchant =
+        (row.receipts as unknown as { merchant_name?: string } | null)?.merchant_name ||
+        'Unknown Store'
+
+      matchedItems.push({
+        id: row.id,
+        user_id: row.user_id,
+        item_name: row.item_name,
+        serial_number: row.serial_number,
+        expires_at: row.return_expires_at,
+        last_reminded_tier: row.last_reminded_tier,
+        tier: 2,
+        kind: 'return',
+        merchant_name: merchant,
+      })
     }
 
     if (matchedItems.length === 0) {
@@ -105,11 +136,17 @@ export async function GET(req: Request) {
           const badgeColor =
             item.tier === 1
               ? '#dc2626'
-              : item.tier === 7
-                ? '#d97706'
-                : '#059669'
+              : item.kind === 'return'
+                ? '#2563eb'
+                : item.tier === 7
+                  ? '#d97706'
+                  : '#059669'
           const badgeText =
-            item.tier === 1 ? 'Tomorrow (1d)' : `In ${item.tier} days`
+            item.kind === 'return'
+              ? 'Return Window (2d)'
+              : item.tier === 1
+                ? 'Tomorrow (1d)'
+                : `In ${item.tier} days`
 
           return `
             <tr>
@@ -118,7 +155,7 @@ export async function GET(req: Request) {
                 ${item.serial_number ? `<br><span style="font-size:12px;color:#64748b;">S/N: ${item.serial_number}</span>` : ''}
               </td>
               <td style="padding: 10px; border-bottom: 1px solid #e2e8f0;">${item.merchant_name}</td>
-              <td style="padding: 10px; border-bottom: 1px solid #e2e8f0;">${item.warranty_expires_at}</td>
+              <td style="padding: 10px; border-bottom: 1px solid #e2e8f0;">${item.expires_at}</td>
               <td style="padding: 10px; border-bottom: 1px solid #e2e8f0;">
                 <span style="color: ${badgeColor}; font-weight: 600;">${badgeText}</span>
               </td>
