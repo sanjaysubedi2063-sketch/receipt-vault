@@ -40,6 +40,16 @@ export default function manifest(): MetadataRoute.Manifest {
         purpose: 'any',
       },
     ],
+    display_override: ['standalone', 'minimal-ui'],
+    screenshots: [
+      {
+        src: '/pwa-screenshot',
+        sizes: '1080x1920',
+        type: 'image/png',
+        form_factor: 'narrow',
+        label: 'Receipt & Warranty Vault Mobile Dashboard',
+      },
+    ],
     shortcuts: [
       {
         name: 'Open Vault Dashboard',

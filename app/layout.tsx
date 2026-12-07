@@ -41,6 +41,11 @@ export default function RootLayout({
     <html lang="en">
       <body className={`${inter.className} antialiased bg-slate-50 text-slate-900`}>
         <Suspense fallback={null}>{children}</Suspense>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `if ('serviceWorker' in navigator) { window.addEventListener('load', function() { navigator.serviceWorker.register('/sw.js').catch(function() {}); }); }`,
+          }}
+        />
       </body>
     </html>
   )
