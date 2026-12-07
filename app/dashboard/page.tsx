@@ -1702,7 +1702,11 @@ export default function DashboardPage() {
                             key={cat}
                             type="button"
                             onClick={() => updateCurrentDraft({ ...draft, category: cat })}
-                            className={`px-2 py-0.5 rounded text-[10px] font-medium border transition }
+                            className={`px-2 py-0.5 rounded text-[10px] font-medium border transition ${
+                              (draft.category || 'General') === cat
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            }`}
                           >
                             {cat}
                           </button>
@@ -2314,7 +2318,11 @@ export default function DashboardPage() {
                             return_window_days: preset.returnDays,
                           })
                         }
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition }
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition ${
+                          active
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
                       >
                         {preset.label}
                       </button>
@@ -2405,7 +2413,11 @@ export default function DashboardPage() {
                         key={cat}
                         type="button"
                         onClick={() => setEditingItem({ ...editingItem, category: cat })}
-                        className={`px-2 py-0.5 rounded text-[10px] font-medium border transition }
+                        className={`px-2 py-0.5 rounded text-[10px] font-medium border transition ${
+                          editingItem.category === cat
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
                       >
                         {cat}
                       </button>
