@@ -751,6 +751,33 @@ export default function DashboardPage() {
     setLoadingPreview(false)
   }
 
+  async function handleCopyProofLink(item: WarrantyRow) {
+    const filePath = item.receipts?.file_path
+    if (!filePath) {
+      setErrorMsg('No receipt file attached to share.')
+      return
+    }
+    setSharingItemId(item.id)
+    setErrorMsg('')
+    try {
+      const { data, error } = await supabase.storage
+        .from('receipts')
+        .createSignedUrl(filePath, 604800)
+
+      if (error || !data?.signedUrl) {
+        throw error || new Error('Could not generate shareable link.')
+      }
+
+      await navigator.clipboard.writeText(data.signedUrl)
+      showToast('7-day proof link copied! Ready to paste in WhatsApp or Viber.')
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to copy proof link.'
+      setErrorMsg(message)
+    } finally {
+      setSharingItemId(null)
+    }
+  }
+
   async function handleDeleteItem(item: WarrantyRow) {
     const confirmed = window.confirm(`Delete "${item.item_name}" from your vault?`)
     if (!confirmed) return
@@ -2131,6 +2158,21 @@ export default function DashboardPage() {
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
+
+                      {w.receipts?.file_path && (
+                        <button
+                          onClick={() => handleCopyProofLink(w)}
+                          disabled={sharingItemId === w.id}
+                          title="Copy 7-Day Shareable Proof Link (WhatsApp / Viber)"
+                          className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg border disabled:opacity-50"
+                        >
+                          {sharingItemId === w.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Share2 className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
 
                       <button
                         onClick={() => handleViewReceipt(w.receipts?.file_path, w.item_name)}
