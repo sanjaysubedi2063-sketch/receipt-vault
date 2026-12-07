@@ -123,6 +123,23 @@ interface EditDraft {
 }
 
 type PeriodFilter = 'all' | 'fy_2083_84' | 'fy_2082_83' | 'ad_2026' | 'ad_2025'
+const WARRANTY_PRESETS = [
+  { label: 'Receipt Only', months: 0, returnDays: 0 },
+  { label: '7d Return', months: 0, returnDays: 7 },
+  { label: '1 Yr (12m)', months: 12, returnDays: 7 },
+  { label: '2 Yr (24m)', months: 24, returnDays: 7 },
+  { label: '5 Yr (60m)', months: 60, returnDays: 7 },
+] as const
+
+const CATEGORY_PRESETS = [
+  'Electronics',
+  'Appliances',
+  'Education',
+  'Medical',
+  'Vehicle',
+  'Office',
+  'General',
+] as const
 type SortMode = 'expiring_soon' | 'newest_purchase'
 
 const PERIOD_RANGES: Record<PeriodFilter, { label: string; start?: string; end?: string }> = {
@@ -1679,6 +1696,18 @@ export default function DashboardPage() {
                         }
                         className="w-full border rounded-lg px-3 py-1.5 text-sm"
                       />
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {CATEGORY_PRESETS.map((cat) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => updateCurrentDraft({ ...draft, category: cat })}
+                            className={px-2 py-0.5 rounded text-[10px] font-medium border transition }
+                          >
+                            {cat}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                     <div>
                       <label className="text-xs text-slate-500">
@@ -2265,7 +2294,35 @@ export default function DashboardPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-400 mr-1">
+                    Quick Coverage Presets:
+                  </span>
+                  {WARRANTY_PRESETS.map((preset) => {
+                    const active =
+                      editingItem.warranty_months === preset.months &&
+                      editingItem.return_window_days === preset.returnDays
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() =>
+                          setEditingItem({
+                            ...editingItem,
+                            warranty_months: preset.months,
+                            return_window_days: preset.returnDays,
+                          })
+                        }
+                        className={px-2 py-0.5 rounded-full text-[11px] font-medium border transition }
+                      >
+                        {preset.label}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="text-xs font-medium text-slate-600">Warranty (Mo)</label>
                   <input
@@ -2308,6 +2365,7 @@ export default function DashboardPage() {
                   />
                 </div>
               </div>
+              </div>
 
               <div>
                 <label className="text-xs font-medium text-slate-600">
@@ -2341,7 +2399,20 @@ export default function DashboardPage() {
                     onChange={(e) => setEditingItem({ ...editingItem, category: e.target.value })}
                     className="w-full border rounded-lg px-3 py-1.5 mt-1"
                   />
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {CATEGORY_PRESETS.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setEditingItem({ ...editingItem, category: cat })}
+                        className={px-2 py-0.5 rounded text-[10px] font-medium border transition }
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+              </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -2367,6 +2438,7 @@ export default function DashboardPage() {
                     className="w-full border rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
+              </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -2402,6 +2474,7 @@ export default function DashboardPage() {
                     className="w-full border rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
+              </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
