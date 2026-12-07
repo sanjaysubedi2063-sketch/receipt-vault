@@ -24,12 +24,15 @@ import {
   Pencil,
   Archive,
   Calendar,
+  CalendarPlus,
+  FileCheck2,
 } from 'lucide-react'
 
 interface ExtractedItem {
   item_name: string
   estimated_warranty_months: number
   serial_number?: string
+  notes?: string
 }
 
 interface ParsedReceipt {
@@ -53,6 +56,7 @@ interface WarrantyRow {
   serial_number: string | null
   warranty_months: number
   warranty_expires_at: string
+  notes?: string | null
   receipts: {
     merchant_name: string
     seller_pan_vat?: string | null
@@ -74,6 +78,7 @@ interface EditDraft {
   item_name: string
   serial_number: string
   warranty_months: number
+  notes: string
   merchant_name: string
   seller_pan_vat: string
   invoice_number: string
@@ -131,8 +136,9 @@ export default function DashboardPage() {
   const [editingItem, setEditingItem] = useState<EditDraft | null>(null)
   const [updatingItem, setUpdatingItem] = useState(false)
 
-  // ZIP export state
+  // Export loading states
   const [exportingZip, setExportingZip] = useState(false)
+  const [downloadingClaimId, setDownloadingClaimId] = useState<string | null>(null)
 
   useEffect(() => {
     async function init() {
@@ -173,7 +179,6 @@ export default function DashboardPage() {
     return true
   }
 
-  // Sums unique receipt amounts grouped by currency (avoids double-counting multi-item receipts)
   function formatCurrencyTotals(
     rows: WarrantyRow[],
     field: 'total_amount' | 'vat_amount' = 'total_amount'
@@ -202,7 +207,7 @@ export default function DashboardPage() {
     const { data, error } = await supabase
       .from('warranty_items')
       .select(
-        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, receipts(merchant_name, seller_pan_vat, invoice_number, purchase_date, taxable_amount, vat_amount, total_amount, currency, category, is_tax_deductible, file_path)'
+        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, notes, receipts(merchant_name, seller_pan_vat, invoice_number, purchase_date, taxable_amount, vat_amount, total_amount, currency, category, is_tax_deductible, file_path)'
       )
       .order('warranty_expires_at', { ascending: true })
 
@@ -278,6 +283,10 @@ export default function DashboardPage() {
         taxable_amount: taxable,
         vat_amount: vat,
         is_tax_deductible: Boolean(data.seller_pan_vat || vat > 0),
+        items: (data.items || []).map((item: ExtractedItem) => ({
+          ...item,
+          notes: '',
+        })),
       })
     } catch (err: any) {
       setErrorMsg(err.message)
@@ -329,6 +338,7 @@ export default function DashboardPage() {
           user_id: userId,
           item_name: item.item_name,
           serial_number: item.serial_number || null,
+          notes: item.notes?.trim() || null,
           warranty_months: months,
           warranty_expires_at: calculateExpiryDate(draft.purchase_date, months),
         }
@@ -369,6 +379,7 @@ export default function DashboardPage() {
       item_name: w.item_name,
       serial_number: w.serial_number || '',
       warranty_months: w.warranty_months,
+      notes: w.notes || '',
       merchant_name: w.receipts?.merchant_name || '',
       seller_pan_vat: w.receipts?.seller_pan_vat || '',
       invoice_number: w.receipts?.invoice_number || '',
@@ -399,6 +410,7 @@ export default function DashboardPage() {
           item_name: editingItem.item_name.trim(),
           serial_number: editingItem.serial_number.trim() || null,
           warranty_months: Number(editingItem.warranty_months || 0),
+          notes: editingItem.notes.trim() || null,
           warranty_expires_at: updatedExpiry,
         })
         .eq('id', editingItem.id)
@@ -468,6 +480,117 @@ export default function DashboardPage() {
       showToast('Item removed from vault.')
     } else {
       setErrorMsg(error.message)
+    }
+  }
+
+  // 1-Click .ics Calendar Reminder Generator (14 days prior to warranty expiration)
+  function handleDownloadCalendarReminder(w: WarrantyRow) {
+    const expiry = new Date(w.warranty_expires_at)
+    if (Number.isNaN(expiry.getTime())) return
+
+    const reminderDate = new Date(expiry)
+    reminderDate.setDate(reminderDate.getDate() - 14)
+    const today = new Date()
+    const eventDate = reminderDate > today ? reminderDate : expiry
+
+    const formatIcsDate = (d: Date) => d.toISOString().split('T')[0].replace(/-/g, '')
+    const nextDay = new Date(eventDate)
+    nextDay.setDate(nextDay.getDate() + 1)
+
+    const escapeIcs = (str: string) =>
+      str.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n')
+
+    const descLines = [
+      `Warranty for ${w.item_name} expires on ${w.warranty_expires_at}.`,
+      `Seller: ${w.receipts?.merchant_name || 'Unknown'}`,
+      w.serial_number ? `Serial Number: ${w.serial_number}` : '',
+      w.receipts?.invoice_number ? `Invoice/Bill No: ${w.receipts.invoice_number}` : '',
+      w.notes ? `Service Notes: ${w.notes}` : '',
+      `Vault Link: https://receipt-vault-liard.vercel.app/dashboard`,
+    ].filter(Boolean)
+
+    const icsContent = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Receipt & Warranty Vault//EN',
+      'BEGIN:VEVENT',
+      `UID:warranty-${w.id}@receipt-vault`,
+      `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`,
+      `DTSTART;VALUE=DATE:${formatIcsDate(eventDate)}`,
+      `DTEND;VALUE=DATE:${formatIcsDate(nextDay)}`,
+      `SUMMARY:${escapeIcs(`Warranty Expiring Soon: ${w.item_name}`)}`,
+      `DESCRIPTION:${escapeIcs(descLines.join('\n'))}`,
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n')
+
+    const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `warranty_reminder_${w.item_name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 25)}.ics`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+    showToast('Calendar reminder (.ics) downloaded!')
+  }
+
+  // 1-Click Warranty Claim ZIP Packet (Summary sheet + Original Receipt Proof)
+  async function handleDownloadClaimPacket(w: WarrantyRow) {
+    setDownloadingClaimId(w.id)
+    try {
+      const zip = new JSZip()
+      const daysLeft = getDaysRemaining(w.warranty_expires_at)
+
+      const summaryText = [
+        '====================================================',
+        '           WARRANTY CLAIM READINESS PACKET          ',
+        '====================================================',
+        '',
+        `Item Name:         ${w.item_name}`,
+        `Serial Number:     ${w.serial_number || 'Not recorded'}`,
+        `Purchase Date:     ${w.receipts?.purchase_date || 'Unknown'}`,
+        `Warranty Period:   ${w.warranty_months} months`,
+        `Expiration Date:   ${w.warranty_expires_at} (${daysLeft >= 0 ? `${daysLeft} days remaining` : 'Expired'})`,
+        '',
+        '--- SELLER & INVOICE DETAILS ---',
+        `Seller / Store:    ${w.receipts?.merchant_name || 'Unknown'}`,
+        `Seller PAN/VAT:    ${w.receipts?.seller_pan_vat || 'N/A'}`,
+        `Invoice / Bill No: ${w.receipts?.invoice_number || 'N/A'}`,
+        `Purchase Total:    ${w.receipts?.currency || 'NPR'} ${w.receipts?.total_amount ?? 0}`,
+        '',
+        '--- SERVICE CENTER / CLAIM NOTES ---',
+        `${w.notes || 'None recorded.'}`,
+        '',
+        `Generated by Receipt & Warranty Vault on ${new Date().toISOString().split('T')[0]}`,
+      ].join('\n')
+
+      zip.file('Warranty_Claim_Summary.txt', summaryText)
+
+      const filePath = w.receipts?.file_path
+      if (filePath) {
+        const { data, error } = await supabase.storage.from('receipts').download(filePath)
+        if (!error && data) {
+          const ext = filePath.split('.').pop() || 'jpg'
+          zip.file(`Proof_Of_Purchase.${ext}`, data)
+        }
+      }
+
+      const zipBlob = await zip.generateAsync({ type: 'blob' })
+      const url = URL.createObjectURL(zipBlob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `claim_packet_${w.item_name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 25)}.zip`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(url)
+      showToast('Warranty Claim Packet ZIP downloaded!')
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Could not build claim packet.')
+    } finally {
+      setDownloadingClaimId(null)
     }
   }
 
@@ -627,6 +750,7 @@ export default function DashboardPage() {
       w.item_name.toLowerCase().includes(q) ||
       (w.receipts?.merchant_name || '').toLowerCase().includes(q) ||
       (w.serial_number || '').toLowerCase().includes(q) ||
+      (w.notes || '').toLowerCase().includes(q) ||
       (w.receipts?.seller_pan_vat || '').toLowerCase().includes(q) ||
       (w.receipts?.invoice_number || '').toLowerCase().includes(q)
 
@@ -948,17 +1072,20 @@ export default function DashboardPage() {
                   </div>
                 </div>
 
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
                     <label className="text-xs text-slate-500">
-                      Detected Items & Warranty Months (0 = Receipt Only)
+                      Detected Items, Warranty Months (0 = Receipt Only) & Service Notes
                     </label>
                     <button
                       type="button"
                       onClick={() =>
                         setDraft({
                           ...draft,
-                          items: [...draft.items, { item_name: '', estimated_warranty_months: 12 }],
+                          items: [
+                            ...draft.items,
+                            { item_name: '', estimated_warranty_months: 12, notes: '' },
+                          ],
                         })
                       }
                       className="text-xs text-emerald-600 hover:text-emerald-700 font-medium"
@@ -968,46 +1095,61 @@ export default function DashboardPage() {
                   </div>
 
                   {draft.items.map((item, idx) => (
-                    <div key={idx} className="flex gap-2 items-center">
-                      <input
-                        placeholder="Item name"
-                        value={item.item_name}
-                        onChange={(e) => {
-                          const updated = [...draft.items]
-                          updated[idx].item_name = e.target.value
-                          setDraft({ ...draft, items: updated })
-                        }}
-                        className="flex-1 border rounded-lg px-3 py-1.5 text-sm"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        placeholder="0"
-                        value={
-                          item.estimated_warranty_months === 0 ? '' : item.estimated_warranty_months
-                        }
-                        onChange={(e) => {
-                          const raw = e.target.value
-                          const updated = [...draft.items]
-                          updated[idx].estimated_warranty_months = raw === '' ? 0 : Number(raw)
-                          setDraft({ ...draft, items: updated })
-                        }}
-                        className="w-20 border rounded-lg px-3 py-1.5 text-sm"
-                      />
-                      {draft.items.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDraft({
-                              ...draft,
-                              items: draft.items.filter((_, i) => i !== idx),
-                            })
+                    <div key={idx} className="space-y-1.5 bg-slate-50 p-2.5 rounded-lg border">
+                      <div className="flex gap-2 items-center">
+                        <input
+                          placeholder="Item name"
+                          value={item.item_name}
+                          onChange={(e) => {
+                            const updated = [...draft.items]
+                            updated[idx].item_name = e.target.value
+                            setDraft({ ...draft, items: updated })
+                          }}
+                          className="flex-1 bg-white border rounded-lg px-3 py-1.5 text-sm"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="0"
+                          title="Warranty Months"
+                          value={
+                            item.estimated_warranty_months === 0
+                              ? ''
+                              : item.estimated_warranty_months
                           }
-                          className="p-1.5 text-slate-400 hover:text-red-600"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      )}
+                          onChange={(e) => {
+                            const raw = e.target.value
+                            const updated = [...draft.items]
+                            updated[idx].estimated_warranty_months = raw === '' ? 0 : Number(raw)
+                            setDraft({ ...draft, items: updated })
+                          }}
+                          className="w-20 bg-white border rounded-lg px-3 py-1.5 text-sm"
+                        />
+                        {draft.items.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                items: draft.items.filter((_, i) => i !== idx),
+                              })
+                            }
+                            className="p-1.5 text-slate-400 hover:text-red-600"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        placeholder="Optional service center phone, claim terms, or notes..."
+                        value={item.notes || ''}
+                        onChange={(e) => {
+                          const updated = [...draft.items]
+                          updated[idx].notes = e.target.value
+                          setDraft({ ...draft, items: updated })
+                        }}
+                        className="w-full bg-white border rounded-lg px-3 py-1 text-xs text-slate-600"
+                      />
                     </div>
                   ))}
                 </div>
@@ -1134,9 +1276,14 @@ export default function DashboardPage() {
                         {hasWarranty ? ` • ${w.warranty_months} mo warranty` : ''}
                         {w.serial_number ? ` • S/N: ${w.serial_number}` : ''}
                       </p>
+                      {w.notes && (
+                        <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded px-2.5 py-1 mt-1 inline-block">
+                          Note: {w.notes}
+                        </p>
+                      )}
                     </div>
 
-                    <div className="flex items-center gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       {!hasWarranty ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600">
                           <Receipt className="w-3.5 h-3.5" />
@@ -1159,9 +1306,34 @@ export default function DashboardPage() {
                         </span>
                       )}
 
+                      {hasWarranty && !isExpired && (
+                        <button
+                          onClick={() => handleDownloadCalendarReminder(w)}
+                          title="Add Expiry Reminder to Calendar (.ics)"
+                          className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg border"
+                        >
+                          <CalendarPlus className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      {hasWarranty && (
+                        <button
+                          onClick={() => handleDownloadClaimPacket(w)}
+                          disabled={downloadingClaimId === w.id}
+                          title="Download Warranty Claim Packet (ZIP)"
+                          className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg border disabled:opacity-50"
+                        >
+                          {downloadingClaimId === w.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <FileCheck2 className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
+
                       <button
                         onClick={() => openEditModal(w)}
-                        title="Edit Item & Tax Details"
+                        title="Edit Item, Notes & Tax Details"
                         className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border"
                       >
                         <Pencil className="w-4 h-4" />
@@ -1206,7 +1378,7 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between px-5 py-3.5 border-b">
               <h3 className="font-semibold text-sm flex items-center gap-2">
                 <Pencil className="w-4 h-4 text-emerald-600" />
-                Edit Vault Item & PAN/VAT Info
+                Edit Vault Item, Notes & Tax Info
               </h3>
               <button
                 type="button"
@@ -1255,6 +1427,19 @@ export default function DashboardPage() {
                     className="w-full border rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-600">
+                  Service Center / Claim Notes
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="e.g. Authorized service center phone, claim ticket ID, or coverage terms..."
+                  value={editingItem.notes}
+                  onChange={(e) => setEditingItem({ ...editingItem, notes: e.target.value })}
+                  className="w-full border rounded-lg px-3 py-1.5 mt-1 text-xs"
+                />
               </div>
 
               <div>
