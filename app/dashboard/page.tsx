@@ -1702,7 +1702,7 @@ export default function DashboardPage() {
                             key={cat}
                             type="button"
                             onClick={() => updateCurrentDraft({ ...draft, category: cat })}
-                            className={px-2 py-0.5 rounded text-[10px] font-medium border transition }
+                            className={`px-2 py-0.5 rounded text-[10px] font-medium border transition }
                           >
                             {cat}
                           </button>
@@ -2314,7 +2314,7 @@ export default function DashboardPage() {
                             return_window_days: preset.returnDays,
                           })
                         }
-                        className={px-2 py-0.5 rounded-full text-[11px] font-medium border transition }
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition }
                       >
                         {preset.label}
                       </button>
@@ -2405,7 +2405,7 @@ export default function DashboardPage() {
                         key={cat}
                         type="button"
                         onClick={() => setEditingItem({ ...editingItem, category: cat })}
-                        className={px-2 py-0.5 rounded text-[10px] font-medium border transition }
+                        className={`px-2 py-0.5 rounded text-[10px] font-medium border transition }
                       >
                         {cat}
                       </button>
