@@ -140,6 +140,7 @@ const CATEGORY_PRESETS = [
   'Office',
   'General',
 ] as const
+
 type SortMode = 'expiring_soon' | 'newest_purchase'
 
 const PERIOD_RANGES: Record<PeriodFilter, { label: string; start?: string; end?: string }> = {
@@ -2331,48 +2332,48 @@ export default function DashboardPage() {
                 </div>
 
                 <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Warranty (Mo)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={editingItem.warranty_months}
-                    onChange={(e) =>
-                      setEditingItem({
-                        ...editingItem,
-                        warranty_months: Number(e.target.value || 0),
-                      })
-                    }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                  />
+                  <div>
+                    <label className="text-xs font-medium text-slate-600">Warranty (Mo)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editingItem.warranty_months}
+                      onChange={(e) =>
+                        setEditingItem({
+                          ...editingItem,
+                          warranty_months: Number(e.target.value || 0),
+                        })
+                      }
+                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-600">Return (Days)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editingItem.return_window_days}
+                      onChange={(e) =>
+                        setEditingItem({
+                          ...editingItem,
+                          return_window_days: Number(e.target.value || 0),
+                        })
+                      }
+                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-600">Serial No.</label>
+                    <input
+                      placeholder="Optional"
+                      value={editingItem.serial_number}
+                      onChange={(e) =>
+                        setEditingItem({ ...editingItem, serial_number: e.target.value })
+                      }
+                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Return (Days)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={editingItem.return_window_days}
-                    onChange={(e) =>
-                      setEditingItem({
-                        ...editingItem,
-                        return_window_days: Number(e.target.value || 0),
-                      })
-                    }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Serial No.</label>
-                  <input
-                    placeholder="Optional"
-                    value={editingItem.serial_number}
-                    onChange={(e) =>
-                      setEditingItem({ ...editingItem, serial_number: e.target.value })
-                    }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                  />
-                </div>
-              </div>
               </div>
 
               <div>
@@ -2425,7 +2426,6 @@ export default function DashboardPage() {
                   </div>
                 </div>
               </div>
-              </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -2450,7 +2450,6 @@ export default function DashboardPage() {
                     className="w-full border rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
-              </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -2486,7 +2485,6 @@ export default function DashboardPage() {
                     className="w-full border rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
-              </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
