@@ -34,6 +34,7 @@ import {
   BarChart3,
   ChevronDown,
   ChevronUp,
+  Share2,
   Store,
 } from 'lucide-react'
 
@@ -250,6 +251,7 @@ export default function DashboardPage() {
   const [togglingTaxReceiptId, setTogglingTaxReceiptId] = useState<string | null>(null)
   const [exportingZip, setExportingZip] = useState(false)
   const [downloadingClaimId, setDownloadingClaimId] = useState<string | null>(null)
+  const [sharingItemId, setSharingItemId] = useState<string | null>(null)
 
   const currentQueueItem = draftQueue[0] || null
   const draft = currentQueueItem?.draft || null
