@@ -1,11 +1,12 @@
-﻿name: Build Android APK
+name: Build Android APK
 
 on:
   workflow_dispatch:
   push:
     paths:
       - 'android/**'
-      - 'capacitor.config.ts'
+      - 'capacitor.config.json'
+      - 'cap-web/**'
       - 'package.json'
       - '.github/workflows/build-apk.yml'
 
@@ -24,12 +25,19 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install dependencies and sync Capacitor
+      - name: Install npm dependencies
+        run: npm install --legacy-peer-deps --ignore-scripts
+
+      - name: Verify Capacitor packages
         run: |
-          mkdir -p public
-          npm install --legacy-peer-deps
-          npm install @capacitor/core @capacitor/cli @capacitor/android --no-save --legacy-peer-deps
+          if [ ! -d "node_modules/@capacitor/android" ]; then
+            npm install @capacitor/core @capacitor/cli @capacitor/android --no-save --legacy-peer-deps --ignore-scripts
+          fi
+
+      - name: Sync Capacitor Android
+        run: |
           npx cap sync android
+          cat android/app/src/main/assets/capacitor.config.json
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4

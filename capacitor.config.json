@@ -1,0 +1,13 @@
+{
+  "appId": "np.com.sanjaysubedi.vault",
+  "appName": "ReceiptVault",
+  "webDir": "cap-web",
+  "server": {
+    "url": "https://vault.sanjaysubedi.com.np",
+    "cleartext": false,
+    "allowNavigation": [
+      "vault.sanjaysubedi.com.np",
+      "*.sanjaysubedi.com.np"
+    ]
+  }
+}
