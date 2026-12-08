@@ -15,6 +15,7 @@ import {
   type PendingOfflineUpload,
 } from '@/lib/offline-db'
 import { DownloadAppButton } from '@/components/DownloadAppButton'
+import { DEFAULT_USER_SETTINGS, loadLocalUserSettings, saveLocalUserSettings, type UserVaultSettings } from '@/lib/user-settings'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import JSZip from 'jszip'
@@ -271,6 +272,8 @@ export default function DashboardPage() {
   const [loadingList, setLoadingList] = useState(true)
 
   // Space, insights toggle, search, status, sort & fiscal period filter state
+  const [userSettings, setUserSettings] = useState<UserVaultSettings>(() => loadLocalUserSettings())
+  const appliedDefaultSpaceRef = useRef(false)
   const [spaceFilter, setSpaceFilter] = useState<SpaceFilter>('all')
   const [showInsights, setShowInsights] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
@@ -355,6 +358,21 @@ export default function DashboardPage() {
       if (user) {
         setUserId(user.id)
         setUserEmail(user.email || '')
+        const remoteSettings = user.user_metadata?.rv_settings as Partial<UserVaultSettings> | undefined
+        if (remoteSettings && typeof remoteSettings === 'object') {
+          setUserSettings((prev) => {
+            const merged = { ...prev, ...remoteSettings }
+            saveLocalUserSettings(merged)
+            if (!appliedDefaultSpaceRef.current && (merged.defaultWorkspace === 'personal' || merged.defaultWorkspace === 'business')) {
+              appliedDefaultSpaceRef.current = true
+              setSpaceFilter(merged.defaultWorkspace)
+            }
+            return merged
+          })
+        } else if (!appliedDefaultSpaceRef.current && (userSettings.defaultWorkspace === 'personal' || userSettings.defaultWorkspace === 'business')) {
+          appliedDefaultSpaceRef.current = true
+          setSpaceFilter(userSettings.defaultWorkspace)
+        }
         await syncPendingOfflineUploads(user.id)
         fetchWarranties(user.id)
       }
@@ -1654,7 +1672,14 @@ export default function DashboardPage() {
       ]
     })
 
-    return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n')
+    const metaLines: string[] = []
+    if (userSettings.businessName.trim()) {
+      metaLines.push("Business Name","")
+    }
+    if (userSettings.businessPanVat.trim()) {
+      metaLines.push("Business PAN/VAT","")
+    }
+    return [...metaLines, headers.join(','), ...rows.map((r) => r.join(','))].join('\n')
   }
 
   function handleExportTaxCsv() {
