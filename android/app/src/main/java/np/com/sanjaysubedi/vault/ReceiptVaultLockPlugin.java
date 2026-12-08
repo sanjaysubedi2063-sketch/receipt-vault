@@ -146,7 +146,8 @@ public class ReceiptVaultLockPlugin extends Plugin {
             if (activeCall != call || activity.isFinishing() || activity.isDestroyed()) return;
 
             Executor executor = ContextCompat.getMainExecutor(activity);
-            BiometricPrompt prompt = new BiometricPrompt(
+            final BiometricPrompt[] promptHolder = new BiometricPrompt[1];
+            promptHolder[0] = new BiometricPrompt(
                 activity,
                 executor,
                 new BiometricPrompt.AuthenticationCallback() {
@@ -163,7 +164,7 @@ public class ReceiptVaultLockPlugin extends Plugin {
                             mainHandler.postDelayed(() -> {
                                 if (activeCall == call && !activity.isFinishing()) {
                                     promptStartedAtMs = SystemClock.elapsedRealtime();
-                                    prompt.authenticate(promptInfo);
+                                    promptHolder[0].authenticate(promptInfo);
                                 }
                             }, 350);
                             return;
@@ -202,7 +203,7 @@ public class ReceiptVaultLockPlugin extends Plugin {
             );
 
             promptStartedAtMs = SystemClock.elapsedRealtime();
-            prompt.authenticate(promptInfo);
+            promptHolder[0].authenticate(promptInfo);
         }, 150);
     }
 
