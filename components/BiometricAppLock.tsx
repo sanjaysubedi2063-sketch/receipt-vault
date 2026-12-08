@@ -26,6 +26,10 @@ interface ReceiptVaultLockPlugin {
 
 const ReceiptVaultLock = registerPlugin<ReceiptVaultLockPlugin>('ReceiptVaultLock')
 
+function hasNativeLockPlugin(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('ReceiptVaultLock')
+}
+
 interface BiometricContextValue {
   supported: boolean
   enabled: boolean
@@ -61,9 +65,15 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
 
   const promptingRef = useRef(false)
   const unlockedThisLaunchRef = useRef(false)
+  const prevPathnameRef = useRef<string | null>(null)
   const backgroundedAtRef = useRef<number | null>(null)
 
   const triggerUnlock = useCallback(async (pinOnlyMode = false) => {
+    if (!hasNativeLockPlugin()) {
+      setLocked(false)
+      setHtmlLockClass(false)
+      return
+    }
     if (promptingRef.current) return
     promptingRef.current = true
     setVerifying(true)
@@ -83,19 +93,27 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
       setHtmlLockClass(false)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Verification canceled'
-      setAuthError(msg)
+      if (msg.toLowerCase().includes('not implemented')) {
+        setSupported(false)
+        setLocked(false)
+        setHtmlLockClass(false)
+      } else {
+        setAuthError(msg)
+      }
     } finally {
       promptingRef.current = false
       setVerifying(false)
     }
   }, [])
 
-  // Step 1: Check device biometric / PIN availability on mount
+  // Step 1: Check native plugin & device biometric/PIN availability on mount
   useEffect(() => {
     let active = true
 
     async function checkAvailability() {
-      if (!Capacitor.isNativePlatform()) {
+      if (!hasNativeLockPlugin()) {
+        setSupported(false)
+        setLocked(false)
         setHtmlLockClass(false)
         return
       }
@@ -137,13 +155,9 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
         }
       } catch {
         if (!active) return
-        if (pref === '1') {
-          setSupported(true)
-          setEnabled(true)
-        } else {
-          setLocked(false)
-          setHtmlLockClass(false)
-        }
+        setSupported(false)
+        setLocked(false)
+        setHtmlLockClass(false)
       }
     }
 
@@ -153,10 +167,31 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  // Step 2: Prompt once route has settled on /dashboard
+  // Step 2: Prompt on cold launch once route settles on /dashboard (skip right after /login)
   useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return
-    if (pathname === '/') return
+    const prevPath = prevPathnameRef.current
+    prevPathnameRef.current = pathname
+
+    if (!hasNativeLockPlugin()) {
+      setLocked(false)
+      setHtmlLockClass(false)
+      return
+    }
+
+    if (pathname === '/' || pathname === '/login') {
+      setLocked(false)
+      setHtmlLockClass(false)
+      return
+    }
+
+    // User just signed in from /login; allow direct entry into dashboard
+    if (prevPath === '/login') {
+      unlockedThisLaunchRef.current = true
+      setLocked(false)
+      setHtmlLockClass(false)
+      return
+    }
+
     if (unlockedThisLaunchRef.current) return
 
     const hasSession = Boolean(window.localStorage.getItem(AUTH_BACKUP_KEY))
@@ -178,7 +213,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
   // Step 3: Re-lock if app stays in background >= 30s
   useEffect(() => {
     const handleVisibility = () => {
-      if (!Capacitor.isNativePlatform()) return
+      if (!hasNativeLockPlugin()) return
       if (promptingRef.current) return
       if (window.localStorage.getItem(LOCK_PREF_KEY) !== '1') return
       if (!window.localStorage.getItem(AUTH_BACKUP_KEY)) return
@@ -204,7 +239,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
   }, [triggerUnlock])
 
   const toggleLock = useCallback(async () => {
-    if (toggling || promptingRef.current) return
+    if (!hasNativeLockPlugin() || toggling || promptingRef.current) return
     setToggling(true)
     promptingRef.current = true
     const nextEnabled = !enabled
