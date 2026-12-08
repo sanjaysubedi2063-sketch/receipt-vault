@@ -15,6 +15,7 @@ import {
   type PendingOfflineUpload,
 } from '@/lib/offline-db'
 import { DownloadAppButton } from '@/components/DownloadAppButton'
+import { BiometricLockToggle } from '@/components/BiometricAppLock'
 import { useRouter } from 'next/navigation'
 import JSZip from 'jszip'
 import {
@@ -1901,6 +1902,7 @@ export default function DashboardPage() {
           <span>Receipt & Warranty Vault</span>
         </div>
         <div className="flex items-center gap-3">
+          <BiometricLockToggle />
           <DownloadAppButton variant="compact" />
           <span className="hidden sm:inline text-xs text-slate-500">{userEmail}</span>
           <button
