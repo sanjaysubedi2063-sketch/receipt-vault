@@ -14,6 +14,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
+import androidx.lifecycle.Lifecycle;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -26,69 +27,11 @@ import java.util.concurrent.Executor;
 public class ReceiptVaultLockPlugin extends Plugin {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private BiometricPrompt biometricPrompt;
     private PluginCall activeCall = null;
     private String pendingTitle = "Unlock ReceiptVault";
     private String pendingSubtitle = "Verify your identity to access your vault";
     private long promptStartedAtMs = 0L;
-
-    @Override
-    public void load() {
-        super.load();
-        final AppCompatActivity activity = getActivity();
-        if (activity != null) {
-            activity.runOnUiThread(() -> initBiometricPrompt(activity));
-        }
-    }
-
-    private void initBiometricPrompt(final AppCompatActivity activity) {
-        if (biometricPrompt != null || activity == null) return;
-        Executor executor = ContextCompat.getMainExecutor(activity);
-        biometricPrompt = new BiometricPrompt(
-            activity,
-            executor,
-            new BiometricPrompt.AuthenticationCallback() {
-                @Override
-                public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
-                    super.onAuthenticationError(errorCode, errString);
-                    PluginCall call = activeCall;
-                    activeCall = null;
-                    if (call == null) return;
-
-                    long elapsed = SystemClock.elapsedRealtime() - promptStartedAtMs;
-
-                    // Hand off to Android's native OS Credential screen (supports Fingerprint + PIN/Pattern)
-                    // if user tapped "Use PIN / Pattern", hit biometric lockout, or OEM firmware auto-dismissed in < 1.5s
-                    if (
-                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
-                        errorCode == BiometricPrompt.ERROR_LOCKOUT ||
-                        errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT ||
-                        elapsed < 1500L
-                    ) {
-                        launchDeviceCredentialFallback(call, pendingTitle, pendingSubtitle);
-                        return;
-                    }
-
-                    call.reject(errString.toString(), String.valueOf(errorCode));
-                }
-
-                @Override
-                public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
-                    super.onAuthenticationSucceeded(result);
-                    PluginCall call = activeCall;
-                    activeCall = null;
-                    if (call != null) {
-                        call.resolve();
-                    }
-                }
-
-                @Override
-                public void onAuthenticationFailed() {
-                    super.onAuthenticationFailed();
-                }
-            }
-        );
-    }
+    private boolean retriedTransientCancel = false;
 
     @PluginMethod
     public void isAvailable(PluginCall call) {
@@ -119,26 +62,27 @@ public class ReceiptVaultLockPlugin extends Plugin {
         final boolean pinOnly = Boolean.TRUE.equals(call.getBoolean("pinOnly", false));
 
         final AppCompatActivity activity = getActivity();
-        if (activity == null || activity.isFinishing()) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             call.reject("Activity unavailable", "15");
             return;
         }
 
         activity.runOnUiThread(() -> {
+            // Do NOT cancel an in-flight prompt if React triggers a duplicate call
             if (activeCall != null) {
-                activeCall.reject("Superseded by new request", "10");
-                activeCall = null;
+                call.reject("Authentication already in progress", "16");
+                return;
             }
 
             pendingTitle = title;
             pendingSubtitle = subtitle;
+            retriedTransientCancel = false;
 
             if (pinOnly) {
+                activeCall = call;
                 launchDeviceCredentialFallback(call, title, subtitle);
                 return;
             }
-
-            initBiometricPrompt(activity);
 
             BiometricManager bm = BiometricManager.from(activity);
             BiometricPrompt.PromptInfo.Builder builder = new BiometricPrompt.PromptInfo.Builder()
@@ -150,47 +94,116 @@ public class ReceiptVaultLockPlugin extends Plugin {
                 builder.setDescription(description);
             }
 
-            // Use biometric-only authenticators here (avoids OEM BIOMETRIC_STRONG | DEVICE_CREDENTIAL auto-cancel bug)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                if (bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS) {
-                    builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG);
-                } else if (bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS) {
-                    builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK);
+                int combined = BiometricManager.Authenticators.BIOMETRIC_STRONG |
+                               BiometricManager.Authenticators.BIOMETRIC_WEAK;
+                if (bm.canAuthenticate(combined) == BiometricManager.BIOMETRIC_SUCCESS) {
+                    builder.setAllowedAuthenticators(combined);
                 } else {
+                    activeCall = call;
                     launchDeviceCredentialFallback(call, title, subtitle);
                     return;
                 }
             } else {
+                @SuppressWarnings("deprecation")
                 int legacyStatus = bm.canAuthenticate();
                 if (legacyStatus != BiometricManager.BIOMETRIC_SUCCESS) {
+                    activeCall = call;
                     launchDeviceCredentialFallback(call, title, subtitle);
                     return;
                 }
             }
 
             activeCall = call;
-            showPromptWhenFocused(activity, builder.build(), call, 0);
+            showPromptWhenResumedAndFocused(activity, builder.build(), call, 0);
         });
     }
 
-    private void showPromptWhenFocused(
+    private void showPromptWhenResumedAndFocused(
         final AppCompatActivity activity,
         final BiometricPrompt.PromptInfo promptInfo,
         final PluginCall call,
         final int attempt
     ) {
+        if (activeCall != call) return;
+
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             activeCall = null;
             call.reject("Activity unavailable", "15");
             return;
         }
-        if (!activity.hasWindowFocus() && attempt < 15) {
-            mainHandler.postDelayed(() -> showPromptWhenFocused(activity, promptInfo, call, attempt + 1), 100);
+
+        boolean isResumed = activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED);
+        boolean hasFocus = activity.hasWindowFocus();
+
+        if ((!isResumed || !hasFocus) && attempt < 25) {
+            mainHandler.postDelayed(() -> showPromptWhenResumedAndFocused(activity, promptInfo, call, attempt + 1), 100);
             return;
         }
 
-        promptStartedAtMs = SystemClock.elapsedRealtime();
-        biometricPrompt.authenticate(promptInfo);
+        // Wait 150ms after window focus so splash/theme transitions finish before opening BiometricPrompt
+        mainHandler.postDelayed(() -> {
+            if (activeCall != call || activity.isFinishing() || activity.isDestroyed()) return;
+
+            Executor executor = ContextCompat.getMainExecutor(activity);
+            BiometricPrompt prompt = new BiometricPrompt(
+                activity,
+                executor,
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                        super.onAuthenticationError(errorCode, errString);
+                        if (activeCall != call) return;
+
+                        long elapsed = SystemClock.elapsedRealtime() - promptStartedAtMs;
+
+                        // If Android canceled due to a transient window transition in < 1s, retry once cleanly
+                        if (errorCode == BiometricPrompt.ERROR_CANCELED && elapsed < 1000L && !retriedTransientCancel) {
+                            retriedTransientCancel = true;
+                            mainHandler.postDelayed(() -> {
+                                if (activeCall == call && !activity.isFinishing()) {
+                                    promptStartedAtMs = SystemClock.elapsedRealtime();
+                                    prompt.authenticate(promptInfo);
+                                }
+                            }, 350);
+                            return;
+                        }
+
+                        activeCall = null;
+
+                        // Only switch to PIN/Pattern when user explicitly tapped the negative button or hit lockout
+                        if (
+                            errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                            errorCode == BiometricPrompt.ERROR_LOCKOUT ||
+                            errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT ||
+                            errorCode == BiometricPrompt.ERROR_NO_BIOMETRICS
+                        ) {
+                            activeCall = call;
+                            launchDeviceCredentialFallback(call, pendingTitle, pendingSubtitle);
+                            return;
+                        }
+
+                        call.reject(errString.toString() + " (code " + errorCode + ")", String.valueOf(errorCode));
+                    }
+
+                    @Override
+                    public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                        super.onAuthenticationSucceeded(result);
+                        if (activeCall != call) return;
+                        activeCall = null;
+                        call.resolve();
+                    }
+
+                    @Override
+                    public void onAuthenticationFailed() {
+                        super.onAuthenticationFailed();
+                    }
+                }
+            );
+
+            promptStartedAtMs = SystemClock.elapsedRealtime();
+            prompt.authenticate(promptInfo);
+        }, 150);
     }
 
     @SuppressWarnings("deprecation")
@@ -203,11 +216,15 @@ public class ReceiptVaultLockPlugin extends Plugin {
                 return;
             }
         }
+        activeCall = null;
         call.reject("No screen lock or biometric enrolled on device", "11");
     }
 
     @ActivityCallback
     private void handleCredentialResult(PluginCall call, ActivityResult result) {
+        if (activeCall == call) {
+            activeCall = null;
+        }
         if (result.getResultCode() == Activity.RESULT_OK) {
             call.resolve();
         } else {

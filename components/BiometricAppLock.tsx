@@ -93,7 +93,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
       setHtmlLockClass(false)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Verification canceled'
-      if (msg.toLowerCase().includes('not implemented')) {
+      if (msg.toLowerCase().includes('already in progress')) { return } if (msg.toLowerCase().includes('not implemented')) {
         setSupported(false)
         setLocked(false)
         setHtmlLockClass(false)
@@ -205,7 +205,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
       if (!unlockedThisLaunchRef.current && !promptingRef.current) {
         void triggerUnlock(false)
       }
-    }, 350)
+    }, 750)
 
     return () => window.clearTimeout(timer)
   }, [pathname, triggerUnlock])
