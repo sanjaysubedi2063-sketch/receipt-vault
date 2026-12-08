@@ -14,7 +14,6 @@ import {
   removePendingOfflineUpload,
   type PendingOfflineUpload,
 } from '@/lib/offline-db'
-import { DownloadAppButton } from '@/components/DownloadAppButton'
 import { DEFAULT_USER_SETTINGS, loadLocalUserSettings, saveLocalUserSettings, type UserVaultSettings } from '@/lib/user-settings'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -1912,7 +1911,7 @@ export default function DashboardPage() {
     })
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-slate-50 text-slate-900 pb-24 md:pb-12">
       {/* Toast Notification */}
       {toastMsg && (
         <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-2 text-sm">
@@ -1929,7 +1928,6 @@ export default function DashboardPage() {
         </div>
         <div className="flex items-center gap-3">
           <Link href="/dashboard/settings" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition" title="Settings & Security"><Settings className="w-3.5 h-3.5 text-slate-600" /><span>Settings</span></Link>
-          <DownloadAppButton variant="compact" />
           <span className="hidden sm:inline text-xs text-slate-500">{userEmail}</span>
           <button
             onClick={handleLogout}
