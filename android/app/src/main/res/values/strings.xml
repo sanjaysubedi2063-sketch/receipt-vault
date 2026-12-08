@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ReceiptVault</string>
+    <string name="title_activity_main">ReceiptVault</string>
+    <string name="package_name">np.com.sanjaysubedi.vault</string>
+    <string name="custom_url_scheme">np.com.sanjaysubedi.vault</string>
+</resources>
