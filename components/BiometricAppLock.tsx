@@ -2,13 +2,29 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
-import { Capacitor } from '@capacitor/core'
-import { NativeBiometric, BiometryType } from '@capgo/capacitor-native-biometric'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Fingerprint, Lock, ShieldCheck, KeyRound } from 'lucide-react'
 
 const LOCK_PREF_KEY = 'rv_biometric_lock'
 const AUTH_BACKUP_KEY = 'rv_auth_backup'
 const BACKGROUND_GRACE_MS = 30_000 // 30s grace period for Camera/Gallery switches
+
+interface ReceiptVaultLockPlugin {
+  isAvailable(): Promise<{
+    isAvailable: boolean
+    hasBiometric: boolean
+    deviceIsSecure: boolean
+  }>
+  authenticate(options?: {
+    title?: string
+    subtitle?: string
+    description?: string
+    negativeButtonText?: string
+    allowDeviceCredential?: boolean
+  }): Promise<void>
+}
+
+const ReceiptVaultLock = registerPlugin<ReceiptVaultLockPlugin>('ReceiptVaultLock')
 
 interface BiometricContextValue {
   supported: boolean
@@ -47,28 +63,20 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
   const unlockedThisLaunchRef = useRef(false)
   const backgroundedAtRef = useRef<number | null>(null)
 
-  const triggerUnlock = useCallback(async (useDevicePin = false) => {
+  const triggerUnlock = useCallback(async (pinOnlyMode = false) => {
     if (promptingRef.current) return
     promptingRef.current = true
     setVerifying(true)
     setAuthError('')
 
     try {
-      if (useDevicePin) {
-        await NativeBiometric.verifyIdentity({
-          title: 'Unlock ReceiptVault',
-          subtitle: 'Enter your device PIN, pattern, or password',
-          allowedBiometryTypes: [BiometryType.DEVICE_CREDENTIAL],
-        })
-      } else {
-        await NativeBiometric.verifyIdentity({
-          title: 'Unlock ReceiptVault',
-          subtitle: 'Verify your identity to access your vault',
-          description: 'Touch the fingerprint sensor or use face unlock',
-          negativeButtonText: 'Cancel',
-          maxAttempts: 5,
-        })
-      }
+      await ReceiptVaultLock.authenticate({
+        title: 'Unlock ReceiptVault',
+        subtitle: pinOnlyMode
+          ? 'Enter your device PIN, pattern, or password'
+          : 'Scan your fingerprint or use screen lock',
+        allowDeviceCredential: true,
+      })
 
       unlockedThisLaunchRef.current = true
       setLocked(false)
@@ -81,7 +89,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  // Step 1: Check hardware availability once on mount without colliding with prompt
+  // Step 1: Check device biometric / PIN availability on mount
   useEffect(() => {
     let active = true
 
@@ -104,12 +112,12 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
         return
       }
 
-      // Fail-closed: keep lock screen visible while checking hardware
+      // Fail-closed while checking hardware
       setLocked(true)
       setHtmlLockClass(true)
 
       try {
-        const avail = await NativeBiometric.isAvailable({ useFallback: true })
+        const avail = await ReceiptVaultLock.isAvailable()
         if (!active) return
 
         setCanUsePin(Boolean(avail.deviceIsSecure || avail.isAvailable))
@@ -121,11 +129,9 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
             window.localStorage.setItem(LOCK_PREF_KEY, '1')
           }
         } else if (pref === '1') {
-          // User explicitly enabled lock; keep fail-closed with PIN/biometric buttons
           setSupported(true)
           setEnabled(true)
         } else {
-          // First-run device with no biometrics/PIN enrolled
           setLocked(false)
           setHtmlLockClass(false)
         }
@@ -147,7 +153,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  // Step 2: Launch BiometricPrompt only AFTER route settles on /dashboard (not mid-redirect on /)
+  // Step 2: Prompt once route has settled on /dashboard
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     if (pathname === '/') return
@@ -164,12 +170,12 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
       if (!unlockedThisLaunchRef.current && !promptingRef.current) {
         void triggerUnlock(false)
       }
-    }, 350)
+    }, 300)
 
     return () => window.clearTimeout(timer)
   }, [pathname, triggerUnlock])
 
-  // Step 3: Re-lock after 30s in background (ignore focus shifts caused by BiometricPrompt itself)
+  // Step 3: Re-lock if app stays in background >= 30s
   useEffect(() => {
     const handleVisibility = () => {
       if (!Capacitor.isNativePlatform()) return
@@ -204,12 +210,12 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
     const nextEnabled = !enabled
 
     try {
-      await NativeBiometric.verifyIdentity({
+      await ReceiptVaultLock.authenticate({
         title: nextEnabled ? 'Enable Fingerprint Lock' : 'Disable Fingerprint Lock',
         subtitle: nextEnabled
-          ? 'Confirm your fingerprint to lock ReceiptVault on launch'
-          : 'Confirm your fingerprint to turn off app lock',
-        negativeButtonText: 'Cancel',
+          ? 'Confirm your fingerprint or PIN to lock ReceiptVault on launch'
+          : 'Confirm your fingerprint or PIN to turn off app lock',
+        allowDeviceCredential: true,
       })
       window.localStorage.setItem(LOCK_PREF_KEY, nextEnabled ? '1' : '0')
       setEnabled(nextEnabled)
