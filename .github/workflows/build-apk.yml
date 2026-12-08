@@ -6,6 +6,7 @@ on:
     paths:
       - 'android/**'
       - 'capacitor.config.ts'
+      - 'package.json'
       - '.github/workflows/build-apk.yml'
 
 permissions:
@@ -25,7 +26,9 @@ jobs:
 
       - name: Install dependencies and sync Capacitor
         run: |
+          mkdir -p public
           npm install --legacy-peer-deps
+          npm install @capacitor/core @capacitor/cli @capacitor/android --no-save --legacy-peer-deps
           npx cap sync android
 
       - name: Set up JDK 21
