@@ -14,7 +14,7 @@ import {
   removePendingOfflineUpload,
   type PendingOfflineUpload,
 } from '@/lib/offline-db'
-import { DEFAULT_USER_SETTINGS, loadLocalUserSettings, saveLocalUserSettings, type UserVaultSettings } from '@/lib/user-settings'
+import { applyThemeMode, DEFAULT_USER_SETTINGS, loadLocalUserSettings, normalizeThemeMode, saveLocalUserSettings, type UserVaultSettings } from '@/lib/user-settings'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import JSZip from 'jszip'
@@ -271,7 +271,7 @@ export default function DashboardPage() {
   const [loadingList, setLoadingList] = useState(true)
 
   // Space, insights toggle, search, status, sort & fiscal period filter state
-  const [userSettings, setUserSettings] = useState<UserVaultSettings>(() => loadLocalUserSettings())
+  const [userSettings, setUserSettings] = useState<UserVaultSettings>(() => { const s = loadLocalUserSettings(); applyThemeMode(s.themeMode); return s })
   const appliedDefaultSpaceRef = useRef(false)
   const [spaceFilter, setSpaceFilter] = useState<SpaceFilter>('all')
   const [showInsights, setShowInsights] = useState(true)
@@ -360,7 +360,8 @@ export default function DashboardPage() {
         const remoteSettings = user.user_metadata?.rv_settings as Partial<UserVaultSettings> | undefined
         if (remoteSettings && typeof remoteSettings === 'object') {
           setUserSettings((prev) => {
-            const merged = { ...prev, ...remoteSettings }
+            const merged: UserVaultSettings = { ...prev, ...remoteSettings, themeMode: normalizeThemeMode(remoteSettings.themeMode ?? prev.themeMode) }
+            applyThemeMode(merged.themeMode)
             saveLocalUserSettings(merged)
             if (!appliedDefaultSpaceRef.current && (merged.defaultWorkspace === 'personal' || merged.defaultWorkspace === 'business')) {
               appliedDefaultSpaceRef.current = true
@@ -368,9 +369,12 @@ export default function DashboardPage() {
             }
             return merged
           })
-        } else if (!appliedDefaultSpaceRef.current && (userSettings.defaultWorkspace === 'personal' || userSettings.defaultWorkspace === 'business')) {
+        } else {
+          applyThemeMode(userSettings.themeMode)
+          if (!appliedDefaultSpaceRef.current && (userSettings.defaultWorkspace === 'personal' || userSettings.defaultWorkspace === 'business')) {
           appliedDefaultSpaceRef.current = true
           setSpaceFilter(userSettings.defaultWorkspace)
+          }
         }
         await syncPendingOfflineUploads(user.id)
         fetchWarranties(user.id)
@@ -1911,7 +1915,7 @@ export default function DashboardPage() {
     })
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 pb-24 md:pb-12">
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 pb-24 md:pb-12">
       {/* Toast Notification */}
       {toastMsg && (
         <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-2 text-sm">
@@ -1921,7 +1925,7 @@ export default function DashboardPage() {
       )}
 
       {/* Top Navbar */}
-      <header className="bg-white border-b px-6 py-4 flex items-center justify-between sticky top-0 z-30">
+      <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 py-4 flex items-center justify-between sticky top-0 z-30">
         <div className="flex items-center gap-2 font-bold text-lg">
           <ShieldCheck className="w-6 h-6 text-emerald-600" />
           <span>Receipt & Warranty Vault</span>
@@ -2040,7 +2044,7 @@ export default function DashboardPage() {
 
         {/* Top Summary Stat Cards */}
         <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="bg-white border rounded-xl p-4 shadow-sm">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
             <p className="text-xs font-medium text-slate-500 uppercase">Active Protected Value</p>
             <p className="text-xl font-bold text-slate-900 mt-1">
               {formatCurrencyTotals(activeWarrantyRows)}
@@ -2051,13 +2055,13 @@ export default function DashboardPage() {
             </p>
           </div>
 
-          <div className="bg-white border rounded-xl p-4 shadow-sm">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
             <p className="text-xs font-medium text-amber-600 uppercase">Expiring Within 30 Days</p>
             <p className="text-2xl font-bold text-amber-700 mt-1">{expiringCount}</p>
             <p className="text-xs text-slate-500 mt-1">30d / 7d / 1d email alerts active</p>
           </div>
 
-          <div className="bg-white border rounded-xl p-4 shadow-sm flex items-start justify-between gap-2">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm flex items-start justify-between gap-2">
             <div>
               <p className="text-xs font-medium text-blue-600 uppercase">Tax-Deductible Spend</p>
               <p className="text-xl font-bold text-slate-900 mt-1">
@@ -3629,7 +3633,7 @@ export default function DashboardPage() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-4 bg-slate-100 flex justify-center max-h-[80vh] overflow-auto">
+            <div className="p-4 bg-slate-100 dark:bg-slate-200 flex justify-center max-h-[80vh] overflow-auto">
               {previewIsPdf ? (
                 <iframe src={previewUrl} className="w-full h-[70vh] rounded border bg-white" />
               ) : (

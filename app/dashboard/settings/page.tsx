@@ -6,7 +6,10 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { AUTO_LOCK_OPTIONS, useBiometricLock } from '@/components/BiometricAppLock'
 import {
+  applyThemeMode,
   DEFAULT_USER_SETTINGS,
+  normalizeThemeMode,
+  type ThemeMode,
   loadLocalUserSettings,
   saveLocalUserSettings,
   type UserVaultSettings,
@@ -28,7 +31,9 @@ import {
   LogOut,
   Save,
   ShieldCheck,
+  Moon,
   Smartphone,
+  Sun,
   Trash2,
   User,
 } from 'lucide-react'
@@ -67,6 +72,7 @@ export default function SettingsPage() {
     let active = true
     const local = loadLocalUserSettings()
     setSettings(local)
+    applyThemeMode(local.themeMode)
 
     async function init() {
       let currentUserId = ''
@@ -85,9 +91,14 @@ export default function SettingsPage() {
         setUserEmail(user.email || '')
         const remote = user.user_metadata?.rv_settings as Partial<UserVaultSettings> | undefined
         if (remote && typeof remote === 'object') {
-          const merged = { ...local, ...remote }
+          const merged: UserVaultSettings = {
+            ...local,
+            ...remote,
+            themeMode: normalizeThemeMode(remote.themeMode ?? local.themeMode),
+          }
           setSettings(merged)
           saveLocalUserSettings(merged)
+          applyThemeMode(merged.themeMode)
         }
       } catch {
         // Offline fallback uses localStorage values
@@ -115,6 +126,7 @@ export default function SettingsPage() {
     if (e) e.preventDefault()
     setSaving(true)
     saveLocalUserSettings(settings)
+    applyThemeMode(settings.themeMode)
 
     try {
       await supabase.auth.updateUser({
@@ -151,7 +163,7 @@ export default function SettingsPage() {
     activeCategory === 'all' || activeCategory === id
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 pb-16">
+    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 pb-20">
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 text-sm">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -160,7 +172,7 @@ export default function SettingsPage() {
       )}
 
       {/* Top Navigation Bar */}
-      <header className="bg-white border-b px-4 sm:px-6 py-4 sticky top-0 z-30">
+      <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-4 sticky top-0 z-30">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <Link
@@ -219,10 +231,10 @@ export default function SettingsPage() {
           <form onSubmit={(e) => void handleSaveSettings(e)} className="md:col-span-9 space-y-6">
             {/* 1. SECURITY & PRIVACY */}
             {showSection('security') && (
-              <section className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                       <Fingerprint className="w-4 h-4 text-emerald-600" />
                       <span>Security &amp; Privacy</span>
                     </h2>
@@ -249,7 +261,7 @@ export default function SettingsPage() {
                       {/* Biometric Lock Switch */}
                       <div className="flex items-start justify-between gap-4">
                         <div className="space-y-1">
-                          <div className="text-sm font-semibold text-slate-900">
+                          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                             Fingerprint &amp; Device Screen Lock
                           </div>
                           <p className="text-xs text-slate-500 leading-relaxed">
@@ -278,7 +290,7 @@ export default function SettingsPage() {
                       {/* Auto-Lock Timer */}
                       <div className="pt-4 border-t border-slate-100 space-y-2.5">
                         <div className="flex items-center justify-between">
-                          <label className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                          <label className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                             <Clock className="w-4 h-4 text-slate-500" />
                             <span>Auto-Lock After Leaving App</span>
                           </label>
@@ -374,9 +386,9 @@ export default function SettingsPage() {
 
             {/* 2. PROFILE & BUSINESS IDENTITY */}
             {showSection('profile') && (
-              <section className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-100">
-                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-emerald-600" />
                     <span>Profile &amp; Business Identity</span>
                   </h2>
@@ -396,7 +408,7 @@ export default function SettingsPage() {
                         placeholder="e.g. Sanjay Subedi"
                         value={settings.displayName}
                         onChange={(e) => setSettings({ ...settings, displayName: e.target.value })}
-                        className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm bg-white dark:bg-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
                     <div>
@@ -442,7 +454,7 @@ export default function SettingsPage() {
                         placeholder="Optional business name"
                         value={settings.businessName}
                         onChange={(e) => setSettings({ ...settings, businessName: e.target.value })}
-                        className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm bg-white dark:bg-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
                     <div>
@@ -454,7 +466,7 @@ export default function SettingsPage() {
                         placeholder="9-digit PAN/VAT number"
                         value={settings.businessPanVat}
                         onChange={(e) => setSettings({ ...settings, businessPanVat: e.target.value })}
-                        className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm bg-white dark:bg-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
                   </div>
@@ -464,9 +476,9 @@ export default function SettingsPage() {
 
             {/* 3. REGIONAL & TAX DEFAULTS */}
             {showSection('regional') && (
-              <section className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-100">
-                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <Globe className="w-4 h-4 text-emerald-600" />
                     <span>Regional &amp; Tax Defaults</span>
                   </h2>
@@ -489,7 +501,7 @@ export default function SettingsPage() {
                             dateFormat: e.target.value as 'bs_ad' | 'ad_only',
                           })
                         }
-                        className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm bg-white dark:bg-slate-800 dark:text-slate-100 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       >
                         <option value="bs_ad">Bikram Sambat (BS) + AD Dual Dates</option>
                         <option value="ad_only">Gregorian (AD) Only</option>
@@ -503,7 +515,7 @@ export default function SettingsPage() {
                       <select
                         value={settings.currency}
                         onChange={(e) => setSettings({ ...settings, currency: e.target.value })}
-                        className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm bg-white dark:bg-slate-800 dark:text-slate-100 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       >
                         <option value="NPR">NPR (Nepalese Rupee)</option>
                         <option value="USD">USD (US Dollar)</option>
@@ -529,12 +541,12 @@ export default function SettingsPage() {
                         onChange={(e) =>
                           setSettings({ ...settings, defaultVatRate: Number(e.target.value || 0) })
                         }
-                        className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm bg-white dark:bg-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                         Default Warranty Period (Months)
                       </label>
                       <input
@@ -548,8 +560,46 @@ export default function SettingsPage() {
                             defaultWarrantyMonths: Number(e.target.value || 0),
                           })
                         }
-                        className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm bg-white dark:bg-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
+                    </div>
+                  </div>
+
+                  <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      App Appearance (Light / Dark / System)
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'system', label: 'System', hint: 'Match device', icon: Smartphone },
+                          { id: 'light', label: 'Light', hint: 'Bright daylight', icon: Sun },
+                          { id: 'dark', label: 'Dark', hint: 'Low-glare night', icon: Moon },
+                        ] as const
+                      ).map((opt) => {
+                        const Icon = opt.icon
+                        const active = (settings.themeMode || 'system') === opt.id
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              const next: UserVaultSettings = { ...settings, themeMode: opt.id }
+                              setSettings(next)
+                              saveLocalUserSettings(next)
+                              applyThemeMode(opt.id)
+                              showToast(`Appearance set to ${opt.label}`)
+                            }}
+                            className={`px-3 py-2.5 rounded-xl border text-left transition ${active ? 'bg-slate-900 text-white border-slate-900 dark:bg-emerald-600 dark:border-emerald-500' : 'bg-white dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
+                          >
+                            <div className="flex items-center gap-1.5 text-xs font-semibold">
+                              <Icon className="w-3.5 h-3.5 shrink-0" />
+                              <span>{opt.label}</span>
+                            </div>
+                            <div className={`text-[10px] mt-0.5 ${active ? 'text-slate-200 dark:text-emerald-100' : 'text-slate-500 dark:text-slate-400'}`}>{opt.hint}</div>
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
                 </div>
@@ -558,9 +608,9 @@ export default function SettingsPage() {
 
             {/* 4. NOTIFICATIONS & REMINDERS */}
             {showSection('notifications') && (
-              <section className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-100">
-                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <Bell className="w-4 h-4 text-emerald-600" />
                     <span>Notifications &amp; Expiry Alerts</span>
                   </h2>
@@ -602,7 +652,7 @@ export default function SettingsPage() {
                       className="py-4 flex items-center justify-between gap-4 cursor-pointer"
                     >
                       <div>
-                        <div className="text-sm font-semibold text-slate-900">{item.title}</div>
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{item.title}</div>
                         <div className="text-xs text-slate-500">{item.desc}</div>
                       </div>
                       <input
@@ -621,9 +671,9 @@ export default function SettingsPage() {
 
             {/* 5. DATA, STORAGE & ANDROID APP */}
             {showSection('data') && (
-              <section className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-100">
-                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <Database className="w-4 h-4 text-emerald-600" />
                     <span>Data, Offline Storage &amp; Mobile App</span>
                   </h2>
@@ -635,7 +685,7 @@ export default function SettingsPage() {
                 <div className="p-6 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
                     <div>
-                      <div className="text-sm font-semibold text-slate-900">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         Offline Device Vault Cache
                       </div>
                       <div className="text-xs text-slate-500">
@@ -655,7 +705,7 @@ export default function SettingsPage() {
 
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <div className="text-sm font-semibold text-slate-900">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         ReceiptVault for Android (APK v1.0.0)
                       </div>
                       <div className="text-xs text-slate-500">

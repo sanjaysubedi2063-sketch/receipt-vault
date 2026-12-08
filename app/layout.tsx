@@ -34,13 +34,15 @@ export const metadata: Metadata = {
   },
 }
 
+const PRE_PAINT_SCRIPT = `(function(){try{var mode='system';try{var raw=localStorage.getItem('rv_theme');if(raw==='light'||raw==='dark'||raw==='system'){mode=raw;}else{var sRaw=localStorage.getItem('rv_user_settings_v1');if(sRaw){var s=JSON.parse(sRaw);if(s&&(s.themeMode==='light'||s.themeMode==='dark'||s.themeMode==='system')){mode=s.themeMode;}}}}catch(e){}var prefersDark=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;var isDark=mode==='dark'||(mode==='system'&&prefersDark);document.documentElement.classList.toggle('dark',isDark);document.documentElement.style.colorScheme=isDark?'dark':'light';if(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform()&&localStorage.getItem('rv_auth_backup')&&localStorage.getItem('rv_biometric_lock')!=='0'){document.documentElement.classList.add('rv-locked');}}catch(e){}})();`
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <style
           dangerouslySetInnerHTML={{
@@ -49,11 +51,11 @@ export default function RootLayout({
         />
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{if(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform()&&localStorage.getItem('rv_auth_backup')&&localStorage.getItem('rv_biometric_lock')!=='0'){document.documentElement.classList.add('rv-locked');}}catch(e){}})();`,
+            __html: PRE_PAINT_SCRIPT,
           }}
         />
       </head>
-      <body className={`${inter.className} antialiased bg-slate-50 text-slate-900`}>
+      <body className={`${inter.className} antialiased bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors duration-150`}>
         <PasskeyShim />
         <BiometricGate>
           <Suspense fallback={null}>{children}</Suspense>
