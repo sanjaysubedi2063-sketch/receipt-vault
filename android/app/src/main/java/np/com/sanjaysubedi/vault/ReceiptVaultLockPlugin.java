@@ -56,17 +56,20 @@ public class ReceiptVaultLockPlugin extends Plugin {
                     if (call == null) return;
 
                     long elapsed = SystemClock.elapsedRealtime() - promptStartedAtMs;
-                    boolean userDismissed =
-                        errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
-                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON;
 
-                    // If OEM firmware auto-dismissed BiometricPrompt in < 900ms, fall back to full-screen OS credential lock
-                    if (!userDismissed && elapsed < 900L) {
+                    // Hand off to Android's native OS Credential screen (supports Fingerprint + PIN/Pattern)
+                    // if user tapped "Use PIN / Pattern", hit biometric lockout, or OEM firmware auto-dismissed in < 1.5s
+                    if (
+                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                        errorCode == BiometricPrompt.ERROR_LOCKOUT ||
+                        errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT ||
+                        elapsed < 1500L
+                    ) {
                         launchDeviceCredentialFallback(call, pendingTitle, pendingSubtitle);
                         return;
                     }
 
-                    call.reject(errString.toString() + " (code " + errorCode + ")", String.valueOf(errorCode));
+                    call.reject(errString.toString(), String.valueOf(errorCode));
                 }
 
                 @Override
@@ -113,7 +116,6 @@ public class ReceiptVaultLockPlugin extends Plugin {
         final String title = call.getString("title", "Unlock ReceiptVault");
         final String subtitle = call.getString("subtitle", "Verify your identity to access your vault");
         final String description = call.getString("description", null);
-        final String negativeButtonText = call.getString("negativeButtonText", "Cancel");
         final boolean pinOnly = Boolean.TRUE.equals(call.getBoolean("pinOnly", false));
 
         final AppCompatActivity activity = getActivity();
@@ -141,27 +143,29 @@ public class ReceiptVaultLockPlugin extends Plugin {
             BiometricManager bm = BiometricManager.from(activity);
             BiometricPrompt.PromptInfo.Builder builder = new BiometricPrompt.PromptInfo.Builder()
                 .setTitle(title)
-                .setSubtitle(subtitle);
+                .setSubtitle(subtitle)
+                .setNegativeButtonText("Use PIN / Pattern");
 
             if (description != null && !description.isEmpty()) {
                 builder.setDescription(description);
             }
 
+            // Use biometric-only authenticators here (avoids OEM BIOMETRIC_STRONG | DEVICE_CREDENTIAL auto-cancel bug)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                int strongWithCred =
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG |
-                    BiometricManager.Authenticators.DEVICE_CREDENTIAL;
-                if (bm.canAuthenticate(strongWithCred) == BiometricManager.BIOMETRIC_SUCCESS) {
-                    builder.setAllowedAuthenticators(strongWithCred);
+                if (bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS) {
+                    builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG);
                 } else if (bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS) {
                     builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK);
-                    builder.setNegativeButtonText(negativeButtonText);
                 } else {
                     launchDeviceCredentialFallback(call, title, subtitle);
                     return;
                 }
             } else {
-                builder.setDeviceCredentialAllowed(true);
+                int legacyStatus = bm.canAuthenticate();
+                if (legacyStatus != BiometricManager.BIOMETRIC_SUCCESS) {
+                    launchDeviceCredentialFallback(call, title, subtitle);
+                    return;
+                }
             }
 
             activeCall = call;
@@ -207,7 +211,7 @@ public class ReceiptVaultLockPlugin extends Plugin {
         if (result.getResultCode() == Activity.RESULT_OK) {
             call.resolve();
         } else {
-            call.reject("Screen lock verification canceled", "10");
+            call.reject("Verification canceled", "10");
         }
     }
 }

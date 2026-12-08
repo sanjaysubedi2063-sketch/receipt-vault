@@ -1,4 +1,4 @@
-const CACHE_NAME = 'receipt-vault-pwa-v6'
+const CACHE_NAME = 'receipt-vault-pwa-v7'
 const SHARE_CACHE = 'receipt-vault-share-cache'
 const APP_SHELL = ['/', '/dashboard', '/login', '/icon', '/apple-icon']
 
