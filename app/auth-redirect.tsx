@@ -2,8 +2,15 @@
 
 import { useEffect } from 'react'
 import { useRouter } from 'next/navigation'
+import { createClient } from '@/lib/supabase/client'
 
 const BACKUP_KEY = 'rv_auth_backup'
+
+function revealLandingPage() {
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.remove('rv-restoring')
+  }
+}
 
 export function AuthRedirect() {
   const router = useRouter()
@@ -11,7 +18,7 @@ export function AuthRedirect() {
   useEffect(() => {
     let cancelled = false
 
-    import('@/lib/supabase/client').then(async ({ createClient }) => {
+    async function restoreSession() {
       const supabase = createClient()
       const {
         data: { session },
@@ -31,16 +38,23 @@ export function AuthRedirect() {
               access_token: parsed.access_token,
               refresh_token: parsed.refresh_token,
             })
-            if (!error && data.session && !cancelled) {
-              router.replace('/dashboard')
+            if (!error && data.session) {
+              if (!cancelled) router.replace('/dashboard')
               return
             }
           }
+          window.localStorage.removeItem(BACKUP_KEY)
         }
       } catch {
         window.localStorage.removeItem(BACKUP_KEY)
       }
-    })
+
+      if (!cancelled) {
+        revealLandingPage()
+      }
+    }
+
+    restoreSession()
 
     return () => {
       cancelled = true

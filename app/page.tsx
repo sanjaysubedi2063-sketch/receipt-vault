@@ -26,6 +26,30 @@ export default async function LandingPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      <style>{`
+        html.rv-restoring { background-color: #f8fafc; }
+        html.rv-restoring body { opacity: 0 !important; pointer-events: none !important; }
+        html.rv-restoring::after {
+          content: "";
+          position: fixed;
+          top: 50%;
+          left: 50%;
+          width: 34px;
+          height: 34px;
+          margin: -17px 0 0 -17px;
+          border: 3px solid #e2e8f0;
+          border-top-color: #059669;
+          border-radius: 50%;
+          animation: rv-spin 0.7s linear infinite;
+          z-index: 9999;
+        }
+        @keyframes rv-spin { to { transform: rotate(360deg); } }
+      `}</style>
+      <script
+        dangerouslySetInnerHTML={{
+          __html: `try{if(localStorage.getItem('rv_auth_backup')){document.documentElement.classList.add('rv-restoring')}}catch(e){}`,
+        }}
+      />
       <Suspense fallback={null}>
         <AuthRedirect />
       </Suspense>
