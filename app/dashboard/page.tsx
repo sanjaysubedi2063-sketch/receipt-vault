@@ -2,6 +2,14 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import {
+  saveCachedWarranties,
+  loadCachedWarranties,
+  getCachedReceiptMedia,
+  cacheReceiptMedia,
+  getCachedMediaPaths,
+  clearOfflineVault,
+} from '@/lib/offline-db'
 import { DownloadAppButton } from '@/components/DownloadAppButton'
 import { useRouter } from 'next/navigation'
 import JSZip from 'jszip'
@@ -338,7 +346,7 @@ export default function DashboardPage() {
       if (user) {
         setUserId(user.id)
         setUserEmail(user.email || '')
-        fetchWarranties()
+        fetchWarranties(user.id)
       }
     }
 
@@ -362,7 +370,7 @@ export default function DashboardPage() {
         }
         setUserId(offlineUser.id)
         setUserEmail(offlineUser.email)
-        fetchWarranties()
+        fetchWarranties(offlineUser.id)
         return
       }
 
@@ -376,7 +384,7 @@ export default function DashboardPage() {
           setIsOffline(true)
           setUserId(backupUser.id)
           setUserEmail(backupUser.email)
-          fetchWarranties()
+          fetchWarranties(backupUser.id)
           return
         }
         router.push('/login')
@@ -385,7 +393,7 @@ export default function DashboardPage() {
 
       setUserId(user.id)
       setUserEmail(user.email || '')
-      fetchWarranties()
+      fetchWarranties(user.id)
     }
 
     init()
@@ -484,8 +492,58 @@ export default function DashboardPage() {
       .join(' • ')
   }
 
-  async function fetchWarranties() {
+  async function preCacheRecentMedia(rows: WarrantyRow[]) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return
+    try {
+      const cachedPaths = await getCachedMediaPaths()
+      const uniqueRecentPaths: string[] = []
+      const sorted = [...rows].sort((a, b) =>
+        (b.receipts?.purchase_date || '').localeCompare(a.receipts?.purchase_date || '')
+      )
+
+      for (const row of sorted) {
+        const fp = row.receipts?.file_path
+        if (fp && !cachedPaths.has(fp) && !uniqueRecentPaths.includes(fp)) {
+          uniqueRecentPaths.push(fp)
+          if (uniqueRecentPaths.length >= 20) break
+        }
+      }
+
+      for (const fp of uniqueRecentPaths) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break
+        const { data, error } = await supabase.storage.from('receipts').createSignedUrl(fp, 900)
+        if (!error && data?.signedUrl) {
+          const res = await fetch(data.signedUrl)
+          if (res.ok) {
+            const blob = await res.blob()
+            await cacheReceiptMedia(fp, blob)
+          }
+        }
+        await new Promise((r) => setTimeout(r, 250))
+      }
+    } catch {
+      // Ignore background pre-cache errors
+    }
+  }
+
+  async function fetchWarranties(targetUserId?: string) {
+    const uid = targetUserId || userId
     setLoadingList(true)
+
+    if (uid) {
+      const cached = await loadCachedWarranties<WarrantyRow>(uid)
+      if (cached.length > 0) {
+        setWarranties(cached)
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          setLoadingList(false)
+          return
+        }
+      } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setLoadingList(false)
+        return
+      }
+    }
+
     const { data, error } = await supabase
       .from('warranty_items')
       .select(
@@ -494,7 +552,17 @@ export default function DashboardPage() {
       .order('warranty_expires_at', { ascending: true })
 
     if (!error && data) {
-      setWarranties(data as unknown as WarrantyRow[])
+      const rows = data as unknown as WarrantyRow[]
+      setWarranties(rows)
+      if (uid) {
+        await saveCachedWarranties(uid, rows)
+      }
+      void preCacheRecentMedia(rows)
+    } else if (uid) {
+      const fallback = await loadCachedWarranties<WarrantyRow>(uid)
+      if (fallback.length > 0) {
+        setWarranties(fallback)
+      }
     }
     setLoadingList(false)
   }
@@ -945,18 +1013,54 @@ export default function DashboardPage() {
     }
   }
 
+  function closePreview() {
+    if (previewUrl && previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(previewUrl)
+    }
+    setPreviewUrl(null)
+  }
+
   async function handleViewReceipt(filePath?: string, title?: string) {
     if (!filePath) return
     setLoadingPreview(true)
+    setErrorMsg('')
     setPreviewTitle(title || 'Receipt Document')
     setPreviewIsPdf(filePath.toLowerCase().endsWith('.pdf'))
+
+    if (previewUrl && previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(previewUrl)
+    }
+
+    const cachedBlob = await getCachedReceiptMedia(filePath)
+    if (cachedBlob) {
+      setPreviewUrl(URL.createObjectURL(cachedBlob))
+      setLoadingPreview(false)
+      return
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setErrorMsg('This receipt file is not saved offline yet. Open it once while online to cache it.')
+      setLoadingPreview(false)
+      return
+    }
 
     const { data, error } = await supabase.storage
       .from('receipts')
       .createSignedUrl(filePath, 3600)
 
     if (!error && data?.signedUrl) {
-      setPreviewUrl(data.signedUrl)
+      try {
+        const res = await fetch(data.signedUrl)
+        if (res.ok) {
+          const blob = await res.blob()
+          await cacheReceiptMedia(filePath, blob)
+          setPreviewUrl(URL.createObjectURL(blob))
+        } else {
+          setPreviewUrl(data.signedUrl)
+        }
+      } catch {
+        setPreviewUrl(data.signedUrl)
+      }
     } else {
       setErrorMsg('Could not load receipt file.')
     }
@@ -1404,6 +1508,7 @@ export default function DashboardPage() {
   }
 
   async function handleLogout() {
+    await clearOfflineVault().catch(() => {})
     await supabase.auth.signOut()
     router.push('/login')
   }
@@ -1575,6 +1680,15 @@ export default function DashboardPage() {
           </button>
         </div>
       </header>
+
+      {isOffline && (
+        <div className="bg-amber-50 border-b border-amber-200 px-6 py-2 text-xs text-amber-900 flex items-center justify-center gap-2">
+          <span className="inline-block w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+          <span>
+            <strong>Offline mode:</strong> Viewing saved receipts &amp; warranties from your device vault.
+          </span>
+        </div>
+      )}
 
       <main className="max-w-4xl mx-auto p-6 space-y-6">
         {/* Vault Space Switcher & Fiscal Period Selector Bar */}
@@ -3208,7 +3322,7 @@ export default function DashboardPage() {
       {/* Receipt Image / PDF Preview Modal */}
       {previewUrl && (
         <div
-          onClick={() => setPreviewUrl(null)}
+          onClick={closePreview}
           className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
         >
           <div
@@ -3221,7 +3335,7 @@ export default function DashboardPage() {
                 <span>{previewTitle}</span>
               </div>
               <button
-                onClick={() => setPreviewUrl(null)}
+                onClick={closePreview}
                 className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
               >
                 <X className="w-5 h-5" />
