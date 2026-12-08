@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -12,30 +12,21 @@ interface DownloadAppButtonProps {
   className?: string;
 }
 
+const emptySubscribe = () => () => {};
+
 export function DownloadAppButton({
   variant = "default",
   className = "",
 }: DownloadAppButtonProps) {
-  const [isAndroid, setIsAndroid] = useState(false);
-  const [isStandalone, setIsStandalone] = useState(true);
+  const isClient = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
-    const standalone =
-      window.matchMedia("(display-mode: standalone)").matches ||
-      Boolean((window.navigator as { standalone?: boolean }).standalone) ||
-      Boolean(
-        (
-          window as {
-            Capacitor?: { isNativePlatform?: () => boolean };
-          }
-        ).Capacitor?.isNativePlatform?.()
-      );
-
-    setIsStandalone(standalone);
-    setIsAndroid(/android/i.test(window.navigator.userAgent));
-
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);
@@ -50,9 +41,23 @@ export function DownloadAppButton({
     };
   }, []);
 
+  if (!isClient) return null;
+
+  const isStandalone =
+    window.matchMedia("(display-mode: standalone)").matches ||
+    Boolean((window.navigator as { standalone?: boolean }).standalone) ||
+    Boolean(
+      (
+        window as {
+          Capacitor?: { isNativePlatform?: () => boolean };
+        }
+      ).Capacitor?.isNativePlatform?.()
+    );
+
   // Hide inside the installed Capacitor APK or standalone PWA
   if (isStandalone) return null;
 
+  const isAndroid = /android/i.test(window.navigator.userAgent);
   const label = variant === "compact" ? "Get App" : "Download App";
 
   const baseStyles =
