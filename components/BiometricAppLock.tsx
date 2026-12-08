@@ -6,8 +6,17 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { Fingerprint, Lock, ShieldCheck, KeyRound } from 'lucide-react'
 
 const LOCK_PREF_KEY = 'rv_biometric_lock'
+const LOCK_TIMEOUT_KEY = 'rv_biometric_timeout'
 const AUTH_BACKUP_KEY = 'rv_auth_backup'
-const BACKGROUND_GRACE_MS = 30_000 // 30s grace period for Camera/Gallery switches
+const DEFAULT_BACKGROUND_GRACE_MS = 30_000
+
+export const AUTO_LOCK_OPTIONS = [
+  { label: 'Immediately', value: 0, description: 'Lock as soon as you switch away from the app' },
+  { label: '30 seconds', value: 30_000, description: 'Allows brief switches to Camera or Gallery' },
+  { label: '1 minute', value: 60_000, description: 'Lock after 1 minute in the background' },
+  { label: '5 minutes', value: 300_000, description: 'Lock after 5 minutes of inactivity' },
+  { label: 'Launch only', value: -1, description: 'Only require unlock when opening the app fresh' },
+] as const
 
 interface ReceiptVaultLockPlugin {
   isAvailable(): Promise<{
@@ -30,19 +39,41 @@ function hasNativeLockPlugin(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('ReceiptVaultLock')
 }
 
+function readStoredTimeoutMs(): number {
+  if (typeof window === 'undefined') return DEFAULT_BACKGROUND_GRACE_MS
+  const raw = window.localStorage.getItem(LOCK_TIMEOUT_KEY)
+  if (raw === null) return DEFAULT_BACKGROUND_GRACE_MS
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? parsed : DEFAULT_BACKGROUND_GRACE_MS
+}
+
 interface BiometricContextValue {
   supported: boolean
+  hasBiometric: boolean
+  canUsePin: boolean
   enabled: boolean
   busy: boolean
+  autoLockMs: number
+  setAutoLockMs: (ms: number) => void
   toggleLock: () => Promise<void>
+  lockNow: () => void
 }
 
 const BiometricContext = createContext<BiometricContextValue>({
   supported: false,
+  hasBiometric: false,
+  canUsePin: false,
   enabled: false,
   busy: false,
+  autoLockMs: DEFAULT_BACKGROUND_GRACE_MS,
+  setAutoLockMs: () => {},
   toggleLock: async () => {},
+  lockNow: () => {},
 })
+
+export function useBiometricLock() {
+  return useContext(BiometricContext)
+}
 
 function setHtmlLockClass(locked: boolean) {
   if (typeof document === 'undefined') return
@@ -58,13 +89,16 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
   const [locked, setLocked] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [supported, setSupported] = useState(false)
+  const [hasBiometric, setHasBiometric] = useState(false)
   const [enabled, setEnabled] = useState(false)
   const [canUsePin, setCanUsePin] = useState(true)
+  const [autoLockMs, setAutoLockMsState] = useState<number>(DEFAULT_BACKGROUND_GRACE_MS)
   const [authError, setAuthError] = useState('')
   const [toggling, setToggling] = useState(false)
 
   const promptingRef = useRef(false)
   const unlockedThisLaunchRef = useRef(false)
+  const lastUnlockedAtRef = useRef<number>(0)
   const prevPathnameRef = useRef<string | null>(null)
   const backgroundedAtRef = useRef<number | null>(null)
 
@@ -89,11 +123,15 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
       })
 
       unlockedThisLaunchRef.current = true
+      lastUnlockedAtRef.current = Date.now()
       setLocked(false)
       setHtmlLockClass(false)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Verification canceled'
-      if (msg.toLowerCase().includes('already in progress')) { return } if (msg.toLowerCase().includes('not implemented')) {
+      if (msg.toLowerCase().includes('already in progress')) {
+        return
+      }
+      if (msg.toLowerCase().includes('not implemented')) {
         setSupported(false)
         setLocked(false)
         setHtmlLockClass(false)
@@ -109,6 +147,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
   // Step 1: Check native plugin & device biometric/PIN availability on mount
   useEffect(() => {
     let active = true
+    setAutoLockMsState(readStoredTimeoutMs())
 
     async function checkAvailability() {
       if (!hasNativeLockPlugin()) {
@@ -138,6 +177,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
         const avail = await ReceiptVaultLock.isAvailable()
         if (!active) return
 
+        setHasBiometric(Boolean(avail.hasBiometric))
         setCanUsePin(Boolean(avail.deviceIsSecure || avail.isAvailable))
 
         if (avail.isAvailable) {
@@ -184,9 +224,9 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
       return
     }
 
-    // User just signed in from /login; allow direct entry into dashboard
     if (prevPath === '/login') {
       unlockedThisLaunchRef.current = true
+      lastUnlockedAtRef.current = Date.now()
       setLocked(false)
       setHtmlLockClass(false)
       return
@@ -210,7 +250,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
     return () => window.clearTimeout(timer)
   }, [pathname, triggerUnlock])
 
-  // Step 3: Re-lock if app stays in background >= 30s
+  // Step 3: Re-lock according to user's configured background grace period
   useEffect(() => {
     const handleVisibility = () => {
       if (!hasNativeLockPlugin()) return
@@ -218,12 +258,17 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
       if (window.localStorage.getItem(LOCK_PREF_KEY) !== '1') return
       if (!window.localStorage.getItem(AUTH_BACKUP_KEY)) return
 
+      const graceMs = readStoredTimeoutMs()
+      if (graceMs < 0) return
+
       if (document.visibilityState === 'hidden') {
         backgroundedAtRef.current = Date.now()
       } else if (document.visibilityState === 'visible' && backgroundedAtRef.current) {
         const elapsed = Date.now() - backgroundedAtRef.current
         backgroundedAtRef.current = null
-        if (elapsed >= BACKGROUND_GRACE_MS) {
+        if (Date.now() - lastUnlockedAtRef.current < 1500) return
+
+        if (elapsed >= graceMs) {
           unlockedThisLaunchRef.current = false
           setLocked(true)
           setHtmlLockClass(true)
@@ -238,6 +283,13 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener('visibilitychange', handleVisibility)
   }, [triggerUnlock])
 
+  const setAutoLockMs = useCallback((ms: number) => {
+    setAutoLockMsState(ms)
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(LOCK_TIMEOUT_KEY, String(ms))
+    }
+  }, [])
+
   const toggleLock = useCallback(async () => {
     if (!hasNativeLockPlugin() || toggling || promptingRef.current) return
     setToggling(true)
@@ -251,6 +303,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
           ? 'Confirm your fingerprint or PIN to lock ReceiptVault on launch'
           : 'Confirm your fingerprint or PIN to turn off app lock',
       })
+      lastUnlockedAtRef.current = Date.now()
       window.localStorage.setItem(LOCK_PREF_KEY, nextEnabled ? '1' : '0')
       setEnabled(nextEnabled)
     } catch {
@@ -261,8 +314,30 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
     }
   }, [enabled, toggling])
 
+  const lockNow = useCallback(() => {
+    if (!hasNativeLockPlugin()) return
+    unlockedThisLaunchRef.current = false
+    setLocked(true)
+    setHtmlLockClass(true)
+    window.setTimeout(() => {
+      void triggerUnlock(false)
+    }, 200)
+  }, [triggerUnlock])
+
   return (
-    <BiometricContext.Provider value={{ supported, enabled, busy: toggling, toggleLock }}>
+    <BiometricContext.Provider
+      value={{
+        supported,
+        hasBiometric,
+        canUsePin,
+        enabled,
+        busy: toggling,
+        autoLockMs,
+        setAutoLockMs,
+        toggleLock,
+        lockNow,
+      }}
+    >
       <div data-rv-app-content>{children}</div>
 
       <div
