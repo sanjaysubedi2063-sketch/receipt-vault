@@ -1,7 +1,8 @@
 const DB_NAME = 'rv-offline-vault'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const WARRANTIES_STORE = 'warranties'
 const MEDIA_INDEX_STORE = 'media_index'
+const PENDING_UPLOADS_STORE = 'pending_uploads'
 const MEDIA_CACHE_NAME = 'rv-media-cache-v1'
 const MAX_MEDIA_CACHE_BYTES = 50 * 1024 * 1024 // 50 MB ceiling
 
@@ -15,6 +16,16 @@ interface MediaIndexEntry {
   filePath: string
   size: number
   lastAccessed: number
+}
+
+export interface PendingOfflineUpload {
+  id: string
+  userId: string
+  fileName: string
+  mimeType: string
+  blob: Blob
+  vaultSpace: 'personal' | 'business'
+  createdAt: number
 }
 
 function openVaultDb(): Promise<IDBDatabase | null> {
@@ -33,6 +44,9 @@ function openVaultDb(): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(MEDIA_INDEX_STORE)) {
           db.createObjectStore(MEDIA_INDEX_STORE, { keyPath: 'filePath' })
+        }
+        if (!db.objectStoreNames.contains(PENDING_UPLOADS_STORE)) {
+          db.createObjectStore(PENDING_UPLOADS_STORE, { keyPath: 'id' })
         }
       }
 
@@ -88,6 +102,72 @@ export async function loadCachedWarranties<T>(userId: string): Promise<T[]> {
   })
 }
 
+export async function enqueueOfflineUpload(
+  entry: Omit<PendingOfflineUpload, 'id' | 'createdAt'>
+): Promise<PendingOfflineUpload | null> {
+  if (!entry.userId || !entry.blob || entry.blob.size === 0) return null
+  const db = await openVaultDb()
+  if (!db) return null
+
+  const item: PendingOfflineUpload = {
+    ...entry,
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    createdAt: Date.now(),
+  }
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(PENDING_UPLOADS_STORE, 'readwrite')
+      tx.objectStore(PENDING_UPLOADS_STORE).put(item)
+      tx.oncomplete = () => resolve(item)
+      tx.onerror = () => resolve(null)
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+export async function getPendingOfflineUploads(userId: string): Promise<PendingOfflineUpload[]> {
+  if (!userId) return []
+  const db = await openVaultDb()
+  if (!db) return []
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(PENDING_UPLOADS_STORE, 'readonly')
+      const req = tx.objectStore(PENDING_UPLOADS_STORE).getAll()
+      req.onsuccess = () => {
+        const all = (req.result as PendingOfflineUpload[] | undefined) || []
+        resolve(
+          all
+            .filter((item) => item.userId === userId)
+            .sort((a, b) => a.createdAt - b.createdAt)
+        )
+      }
+      req.onerror = () => resolve([])
+    } catch {
+      resolve([])
+    }
+  })
+}
+
+export async function removePendingOfflineUpload(id: string): Promise<void> {
+  if (!id) return
+  const db = await openVaultDb()
+  if (!db) return
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(PENDING_UPLOADS_STORE, 'readwrite')
+      tx.objectStore(PENDING_UPLOADS_STORE).delete(id)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+    } catch {
+      resolve()
+    }
+  })
+}
+
 function mediaCacheKey(filePath: string): string {
   return `/offline-media/${encodeURIComponent(filePath)}`
 }
@@ -125,7 +205,6 @@ export async function getCachedReceiptMedia(filePath: string): Promise<Blob | nu
     const blob = await response.blob()
     if (!blob || blob.size === 0) return null
 
-    // Update lastAccessed timestamp for LRU retention
     const db = await openVaultDb()
     if (db) {
       const tx = db.transaction(MEDIA_INDEX_STORE, 'readwrite')
@@ -163,7 +242,6 @@ export async function cacheReceiptMedia(filePath: string, blob: Blob): Promise<v
 
     const cache = await window.caches.open(MEDIA_CACHE_NAME)
 
-    // Exclude current filePath if replacing, then sort oldest-accessed first
     const others = existingEntries
       .filter((e) => e.filePath !== filePath)
       .sort((a, b) => a.lastAccessed - b.lastAccessed)
@@ -215,9 +293,13 @@ export async function clearOfflineVault(): Promise<void> {
     }
     const db = await openVaultDb()
     if (db) {
-      const tx = db.transaction([WARRANTIES_STORE, MEDIA_INDEX_STORE], 'readwrite')
+      const tx = db.transaction(
+        [WARRANTIES_STORE, MEDIA_INDEX_STORE, PENDING_UPLOADS_STORE],
+        'readwrite'
+      )
       tx.objectStore(WARRANTIES_STORE).clear()
       tx.objectStore(MEDIA_INDEX_STORE).clear()
+      tx.objectStore(PENDING_UPLOADS_STORE).clear()
     }
   } catch {
     // Ignore cleanup errors

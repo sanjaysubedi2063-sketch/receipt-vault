@@ -9,6 +9,10 @@ import {
   cacheReceiptMedia,
   getCachedMediaPaths,
   clearOfflineVault,
+  enqueueOfflineUpload,
+  getPendingOfflineUploads,
+  removePendingOfflineUpload,
+  type PendingOfflineUpload,
 } from '@/lib/offline-db'
 import { DownloadAppButton } from '@/components/DownloadAppButton'
 import { useRouter } from 'next/navigation'
@@ -257,6 +261,9 @@ export default function DashboardPage() {
 
   const [userId, setUserId] = useState<string | null>(null)
   const [isOffline, setIsOffline] = useState(false)
+  const [pendingUploads, setPendingUploads] = useState<PendingOfflineUpload[]>([])
+  const [syncingOfflineQueue, setSyncingOfflineQueue] = useState(false)
+  const offlineSyncLockRef = useRef(false)
   const [userEmail, setUserEmail] = useState<string>('')
   const [warranties, setWarranties] = useState<WarrantyRow[]>([])
   const [loadingList, setLoadingList] = useState(true)
@@ -346,6 +353,7 @@ export default function DashboardPage() {
       if (user) {
         setUserId(user.id)
         setUserEmail(user.email || '')
+        await syncPendingOfflineUploads(user.id)
         fetchWarranties(user.id)
       }
     }
@@ -370,6 +378,7 @@ export default function DashboardPage() {
         }
         setUserId(offlineUser.id)
         setUserEmail(offlineUser.email)
+        setPendingUploads(await getPendingOfflineUploads(offlineUser.id))
         fetchWarranties(offlineUser.id)
         return
       }
@@ -393,6 +402,11 @@ export default function DashboardPage() {
 
       setUserId(user.id)
       setUserEmail(user.email || '')
+      const queuedOnline = await getPendingOfflineUploads(user.id)
+      setPendingUploads(queuedOnline)
+      if (queuedOnline.length > 0) {
+        await syncPendingOfflineUploads(user.id)
+      }
       fetchWarranties(user.id)
     }
 
@@ -652,8 +666,226 @@ export default function DashboardPage() {
     }
   }
 
+  async function syncPendingOfflineUploads(targetUserId?: string) {
+    const uid = targetUserId || userId
+    if (!uid || offlineSyncLockRef.current) return
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return
+
+    const queue = await getPendingOfflineUploads(uid)
+    setPendingUploads(queue)
+    if (queue.length === 0) return
+
+    offlineSyncLockRef.current = true
+    setSyncingOfflineQueue(true)
+    let syncedCount = 0
+
+    try {
+      for (const item of queue) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break
+
+        try {
+          const queuedFile = new File([item.blob], item.fileName, {
+            type: item.mimeType || 'image/jpeg',
+          })
+
+          let parsedDraft: ParsedReceipt | null = null
+          try {
+            const formData = new FormData()
+            formData.append('file', queuedFile)
+            const res = await fetch('/api/parse-receipt', {
+              method: 'POST',
+              body: formData,
+            })
+            if (res.status === 401) {
+              break
+            }
+            if (res.ok) {
+              const data = await res.json()
+              const total = Number(data.total_amount || 0)
+              const vat = Number(data.vat_amount || 0)
+              const taxable =
+                data.taxable_amount !== undefined && data.taxable_amount !== null
+                  ? Number(data.taxable_amount)
+                  : Math.max(0, Number((total - vat).toFixed(2)))
+              const hasBusinessTaxSignals = Boolean(data.seller_pan_vat || vat > 0)
+              const resolvedSpace: VaultSpace =
+                item.vaultSpace === 'business' || hasBusinessTaxSignals ? 'business' : 'personal'
+
+              parsedDraft = {
+                merchant_name:
+                  data.merchant_name || item.fileName.replace(/\.[^/.]+$/, '') || 'Offline Receipt',
+                seller_pan_vat: data.seller_pan_vat || '',
+                invoice_number: data.invoice_number || '',
+                purchase_date:
+                  data.purchase_date || new Date(item.createdAt).toISOString().split('T')[0],
+                taxable_amount: taxable,
+                vat_amount: vat,
+                total_amount: total,
+                currency: data.currency || 'NPR',
+                category: data.category || 'General',
+                vault_space: resolvedSpace,
+                is_tax_deductible: hasBusinessTaxSignals || resolvedSpace === 'business',
+                items:
+                  Array.isArray(data.items) && data.items.length > 0
+                    ? data.items.map((ext: ExtractedItem) => ({
+                        item_name: ext.item_name || 'Receipt Item',
+                        estimated_warranty_months: Number(ext.estimated_warranty_months || 0),
+                        return_window_days: Number(ext.return_window_days || 0),
+                        serial_number: ext.serial_number || '',
+                        notes: 'Synced from offline capture queue',
+                      }))
+                    : [
+                        {
+                          item_name: item.fileName.replace(/\.[^/.]+$/, '') || 'Offline Receipt',
+                          estimated_warranty_months: 0,
+                          return_window_days: 0,
+                          notes: 'Synced from offline capture queue',
+                        },
+                      ],
+              }
+            }
+          } catch {
+            // Fall back to saving raw receipt metadata if AI endpoint is unavailable
+          }
+
+          if (!parsedDraft) {
+            const fallbackName = item.fileName.replace(/\.[^/.]+$/, '') || 'Offline Receipt'
+            parsedDraft = {
+              merchant_name: fallbackName,
+              purchase_date: new Date(item.createdAt).toISOString().split('T')[0],
+              taxable_amount: 0,
+              vat_amount: 0,
+              total_amount: 0,
+              currency: 'NPR',
+              category: 'General',
+              vault_space: item.vaultSpace,
+              is_tax_deductible: item.vaultSpace === 'business',
+              items: [
+                {
+                  item_name: fallbackName,
+                  estimated_warranty_months: 0,
+                  return_window_days: 0,
+                  notes: 'Uploaded from offline queue (tap Edit to add details)',
+                },
+              ],
+            }
+          }
+
+          const fileExt = item.fileName.split('.').pop() || 'jpg'
+          const filePath = `${uid}/${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${fileExt}`
+
+          const { error: uploadError } = await supabase.storage
+            .from('receipts')
+            .upload(filePath, queuedFile)
+
+          if (uploadError) continue
+
+          await cacheReceiptMedia(filePath, item.blob)
+
+          const { data: receiptRow, error: receiptError } = await supabase
+            .from('receipts')
+            .insert({
+              user_id: uid,
+              merchant_name: parsedDraft.merchant_name,
+              seller_pan_vat: parsedDraft.seller_pan_vat?.trim() || null,
+              invoice_number: parsedDraft.invoice_number?.trim() || null,
+              purchase_date: parsedDraft.purchase_date,
+              taxable_amount: Number(parsedDraft.taxable_amount || 0),
+              vat_amount: Number(parsedDraft.vat_amount || 0),
+              total_amount: Number(parsedDraft.total_amount || 0),
+              currency: parsedDraft.currency || 'NPR',
+              category: parsedDraft.category?.trim() || 'General',
+              vault_space: parsedDraft.vault_space || item.vaultSpace,
+              is_tax_deductible: Boolean(parsedDraft.is_tax_deductible),
+              file_path: filePath,
+            })
+            .select('id')
+            .single()
+
+          if (receiptError || !receiptRow) continue
+
+          const itemsToInsert = parsedDraft.items.map((it) => {
+            const months = Number(it.estimated_warranty_months ?? 0)
+            const returnDays = Number(it.return_window_days ?? 0)
+            return {
+              receipt_id: receiptRow.id,
+              user_id: uid,
+              item_name: it.item_name,
+              serial_number: it.serial_number || null,
+              notes: it.notes?.trim() || null,
+              warranty_months: months,
+              warranty_expires_at: calculateExpiryDate(parsedDraft!.purchase_date, months),
+              return_window_days: returnDays,
+              return_expires_at: calculateReturnExpiryDate(parsedDraft!.purchase_date, returnDays),
+            }
+          })
+
+          const { error: itemsError } = await supabase
+            .from('warranty_items')
+            .insert(itemsToInsert)
+
+          if (itemsError) continue
+
+          await removePendingOfflineUpload(item.id)
+          syncedCount += 1
+          const remaining = await getPendingOfflineUploads(uid)
+          setPendingUploads(remaining)
+        } catch {
+          // Keep item in queue for next retry
+        }
+      }
+
+      if (syncedCount > 0) {
+        await fetchWarranties(uid)
+        showToast(
+          `Synced ${syncedCount} offline receipt${syncedCount === 1 ? '' : 's'} to your vault!`
+        )
+      }
+    } finally {
+      offlineSyncLockRef.current = false
+      setSyncingOfflineQueue(false)
+    }
+  }
+
   async function handleAnalyzeReceipts() {
     if (selectedEntries.length === 0) return
+
+    const offlineNow = isOffline || (typeof navigator !== 'undefined' && !navigator.onLine)
+    if (offlineNow) {
+      if (!userId) {
+        setErrorMsg('User session not ready. Try again in a moment.')
+        return
+      }
+      setErrorMsg('')
+      const targetSpace: VaultSpace = spaceFilter === 'business' ? 'business' : 'personal'
+      let queuedCount = 0
+
+      for (const entry of selectedEntries) {
+        const saved = await enqueueOfflineUpload({
+          userId,
+          fileName: entry.file.name,
+          mimeType: entry.file.type || 'image/jpeg',
+          blob: entry.file,
+          vaultSpace: targetSpace,
+        })
+        if (saved) queuedCount += 1
+      }
+
+      const updatedQueue = await getPendingOfflineUploads(userId)
+      setPendingUploads(updatedQueue)
+      setSelectedEntries([])
+      if (multiFileInputRef.current) multiFileInputRef.current.value = ''
+
+      if (queuedCount > 0) {
+        showToast(
+          `Saved ${queuedCount} receipt${queuedCount === 1 ? '' : 's'} offline — will auto-sync when online.`
+        )
+      } else {
+        setErrorMsg('Could not store receipt in offline queue.')
+      }
+      return
+    }
+
     setParsing(true)
     setErrorMsg('')
     clearDraftQueue()
@@ -1690,6 +1922,36 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {(pendingUploads.length > 0 || syncingOfflineQueue) && (
+        <div className="bg-emerald-50 border-b border-emerald-200 px-6 py-2 text-xs text-emerald-900 flex items-center justify-center gap-3 flex-wrap">
+          {syncingOfflineQueue ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />
+              <span>
+                <strong>Syncing offline captures:</strong> Uploading &amp; AI-scanning queued receipts...
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                <strong>{pendingUploads.length}</strong> offline receipt
+                {pendingUploads.length === 1 ? '' : 's'} queued on device
+                {isOffline ? ' (will auto-upload when back online).' : '.'}
+              </span>
+              {!isOffline && (
+                <button
+                  type="button"
+                  onClick={() => void syncPendingOfflineUploads()}
+                  className="px-2.5 py-0.5 rounded bg-emerald-700 text-white font-medium hover:bg-emerald-800"
+                >
+                  Sync Now
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
       <main className="max-w-4xl mx-auto p-6 space-y-6">
         {/* Vault Space Switcher & Fiscal Period Selector Bar */}
         <section className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white border rounded-xl px-4 py-3 shadow-sm">
@@ -1999,7 +2261,7 @@ export default function DashboardPage() {
                   ? 'Optimizing...'
                   : parsing && scanProgress
                     ? `Scanning ${scanProgress.current}/${scanProgress.total}...`
-                    : selectedEntries.length > 1
+                    : isOffline ? (selectedEntries.length > 1 ? `Save ${selectedEntries.length} Offline` : 'Save Offline') : selectedEntries.length > 1
                       ? `Scan ${selectedEntries.length} Receipts`
                       : 'Scan Receipt'}
               </button>
