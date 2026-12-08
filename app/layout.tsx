@@ -1,3 +1,4 @@
+import PasskeyShim from '../components/PasskeyShim';
 import type { Metadata, Viewport } from 'next'
 import { Inter } from 'next/font/google'
 import { Suspense } from 'react'
@@ -53,6 +54,7 @@ export default function RootLayout({
         />
       </head>
       <body className={`${inter.className} antialiased bg-slate-50 text-slate-900`}>
+        <PasskeyShim />
         <BiometricGate>
           <Suspense fallback={null}>{children}</Suspense>
         </BiometricGate>
