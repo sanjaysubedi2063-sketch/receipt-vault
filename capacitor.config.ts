@@ -7,7 +7,11 @@ const config: CapacitorConfig = {
   server: {
     url: 'https://vault.sanjaysubedi.com.np',
     cleartext: false,
-    allowNavigation: ['vault.sanjaysubedi.com.np'],
+    allowNavigation: [
+      'vault.sanjaysubedi.com.np',
+      '*.sanjaysubedi.com.np',
+      '*.vercel.app',
+    ],
   },
 };
 
