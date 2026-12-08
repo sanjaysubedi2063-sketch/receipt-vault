@@ -177,6 +177,11 @@ export default function LoginPage() {
               : 'Create Account'}
           </button>
         </form>
+        <div className="pt-3 border-t text-center">
+          <a href="/downloads/ReceiptVault.apk" download="ReceiptVault.apk" className="inline-flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-700 hover:text-emerald-800">
+            Download Android App (.apk)
+          </a>
+        </div>
       </div>
     </div>
   )
