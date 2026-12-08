@@ -29,8 +29,19 @@ export function AuthRedirect() {
         return
       }
 
+      const raw = window.localStorage.getItem(BACKUP_KEY)
+
+      // When offline, trust the local backup and let /dashboard load from cache
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (raw) {
+          if (!cancelled) router.replace('/dashboard')
+          return
+        }
+        if (!cancelled) revealLandingPage()
+        return
+      }
+
       try {
-        const raw = window.localStorage.getItem(BACKUP_KEY)
         if (raw) {
           const parsed = JSON.parse(raw) as { access_token?: string; refresh_token?: string }
           if (parsed.access_token && parsed.refresh_token) {

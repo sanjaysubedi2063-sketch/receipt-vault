@@ -1,4 +1,4 @@
-﻿'use client'
+'use client'
 
 import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
@@ -248,6 +248,7 @@ export default function DashboardPage() {
   const multiFileInputRef = useRef<HTMLInputElement | null>(null)
 
   const [userId, setUserId] = useState<string | null>(null)
+  const [isOffline, setIsOffline] = useState(false)
   const [userEmail, setUserEmail] = useState<string>('')
   const [warranties, setWarranties] = useState<WarrantyRow[]>([])
   const [loadingList, setLoadingList] = useState(true)
@@ -300,20 +301,99 @@ export default function DashboardPage() {
   const file = currentQueueItem?.file || null
   const localPreviewUrl = currentQueueItem?.previewUrl || null
 
+  function readOfflineBackupUser(): { id: string; email: string } | null {
+    try {
+      const raw = window.localStorage.getItem('rv_auth_backup')
+      if (!raw) return null
+      const parsed = JSON.parse(raw) as { access_token?: string }
+      if (!parsed.access_token) return null
+      const payloadPart = parsed.access_token.split('.')[1]
+      if (!payloadPart) return null
+      const base64 = payloadPart.replace(/-/g, '+').replace(/_/g, '/')
+      const json = decodeURIComponent(
+        atob(base64)
+          .split('')
+          .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+          .join('')
+      )
+      const claims = JSON.parse(json) as { sub?: string; email?: string }
+      if (claims.sub) {
+        return { id: claims.sub, email: claims.email || '' }
+      }
+    } catch {
+      // Ignore malformed token
+    }
+    return null
+  }
+
   useEffect(() => {
-    async function init() {
+    setIsOffline(typeof navigator !== 'undefined' ? !navigator.onLine : false)
+
+    const handleOffline = () => setIsOffline(true)
+    const handleOnline = async () => {
+      setIsOffline(false)
       const {
         data: { user },
       } = await supabase.auth.getUser()
+      if (user) {
+        setUserId(user.id)
+        setUserEmail(user.email || '')
+        fetchWarranties()
+      }
+    }
+
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener('online', handleOnline)
+
+    async function init() {
+      const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine
+
+      if (offlineNow) {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession()
+        const offlineUser = session?.user
+          ? { id: session.user.id, email: session.user.email || '' }
+          : readOfflineBackupUser()
+
+        if (!offlineUser) {
+          router.push('/login')
+          return
+        }
+        setUserId(offlineUser.id)
+        setUserEmail(offlineUser.email)
+        fetchWarranties()
+        return
+      }
+
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+
       if (!user) {
+        const backupUser = readOfflineBackupUser()
+        if (backupUser && typeof navigator !== 'undefined' && !navigator.onLine) {
+          setIsOffline(true)
+          setUserId(backupUser.id)
+          setUserEmail(backupUser.email)
+          fetchWarranties()
+          return
+        }
         router.push('/login')
         return
       }
+
       setUserId(user.id)
       setUserEmail(user.email || '')
       fetchWarranties()
     }
+
     init()
+
+    return () => {
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('online', handleOnline)
+    }
   }, [])
 
   function showToast(msg: string) {
