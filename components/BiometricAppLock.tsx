@@ -20,7 +20,7 @@ interface ReceiptVaultLockPlugin {
     subtitle?: string
     description?: string
     negativeButtonText?: string
-    allowDeviceCredential?: boolean
+    pinOnly?: boolean
   }): Promise<void>
 }
 
@@ -75,14 +75,15 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
         subtitle: pinOnlyMode
           ? 'Enter your device PIN, pattern, or password'
           : 'Scan your fingerprint or use screen lock',
-        allowDeviceCredential: true,
+        pinOnly: pinOnlyMode,
       })
 
       unlockedThisLaunchRef.current = true
       setLocked(false)
       setHtmlLockClass(false)
-    } catch {
-      setAuthError('Verification canceled or not recognized. Tap below to unlock.')
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Verification canceled'
+      setAuthError(msg)
     } finally {
       promptingRef.current = false
       setVerifying(false)
@@ -112,7 +113,6 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
         return
       }
 
-      // Fail-closed while checking hardware
       setLocked(true)
       setHtmlLockClass(true)
 
@@ -170,7 +170,7 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
       if (!unlockedThisLaunchRef.current && !promptingRef.current) {
         void triggerUnlock(false)
       }
-    }, 300)
+    }, 350)
 
     return () => window.clearTimeout(timer)
   }, [pathname, triggerUnlock])
@@ -215,7 +215,6 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
         subtitle: nextEnabled
           ? 'Confirm your fingerprint or PIN to lock ReceiptVault on launch'
           : 'Confirm your fingerprint or PIN to turn off app lock',
-        allowDeviceCredential: true,
       })
       window.localStorage.setItem(LOCK_PREF_KEY, nextEnabled ? '1' : '0')
       setEnabled(nextEnabled)
