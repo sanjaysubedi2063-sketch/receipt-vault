@@ -31,6 +31,12 @@ import {
   type PaymentMethod,
 } from '@/lib/expense-config'
 import { PERIOD_RANGES, getPeriodRange, type PeriodFilter } from '@/lib/nepal-fiscal'
+import {
+  buildCaSummaryText,
+  buildExpenseLedgerCsv,
+  buildVatRegisterCsv,
+  getZipProofLocation,
+} from '@/lib/ca-export'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import JSZip from 'jszip'
@@ -1742,58 +1748,44 @@ export default function DashboardPage() {
     }
   }
 
-  function buildTaxCsvString(taxItems: WarrantyRow[]): string {
-    const headers = [
-      'Purchase Date',
-      'Vault Space',
-      'Seller Name',
-      'Seller PAN/VAT No',
-      'Invoice No',
-      'Item Name',
-      'Serial Number',
-      'Category',
-      'Taxable Amount',
-      'VAT Amount',
-      'Total Amount',
-      'Currency',
-      'Warranty Months',
-      'Fiscal Period',
-    ]
-
-    const rows = taxItems.map((w) => {
-      const total = Number(w.receipts?.total_amount ?? 0)
-      const vat = Number(w.receipts?.vat_amount ?? 0)
-      const taxable =
-        w.receipts?.taxable_amount !== undefined && w.receipts?.taxable_amount !== null
-          ? Number(w.receipts.taxable_amount)
-          : Math.max(0, Number((total - vat).toFixed(2)))
-
-      return [
-        w.receipts?.purchase_date || '',
-        (w.receipts?.vault_space || 'personal').toUpperCase(),
-        `"${(w.receipts?.merchant_name || '').replace(/"/g, '""')}"`,
-        `"${(w.receipts?.seller_pan_vat || '').replace(/"/g, '""')}"`,
-        `"${(w.receipts?.invoice_number || '').replace(/"/g, '""')}"`,
-        `"${w.item_name.replace(/"/g, '""')}"`,
-        `"${(w.serial_number || '').replace(/"/g, '""')}"`,
-        `"${(w.receipts?.category || 'General').replace(/"/g, '""')}"`,
-        taxable,
-        vat,
-        total,
-        w.receipts?.currency || 'NPR',
-        w.warranty_months,
-        `"${PERIOD_RANGES[periodFilter].label}"`,
-      ]
-    })
-
-    const metaLines: string[] = []
-    if (userSettings.businessName.trim()) {
-      metaLines.push("Business Name","")
+  function getExportMeta() {
+    const spaceLabel =
+      spaceFilter === 'all'
+        ? 'All Spaces (Personal + Business)'
+        : spaceFilter === 'business'
+          ? 'Business Space'
+          : 'Personal Space'
+    return {
+      businessName: userSettings.businessName,
+      businessPanVat: userSettings.businessPanVat,
+      spaceLabel,
+      periodLabel: PERIOD_RANGES[periodFilter].label,
     }
-    if (userSettings.businessPanVat.trim()) {
-      metaLines.push("Business PAN/VAT","")
+  }
+
+  function triggerBlobDownload(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+  }
+
+  function handleExportFilteredCsv() {
+    if (filteredWarranties.length === 0) {
+      showToast(`No records in this view to export (${PERIOD_RANGES[periodFilter].label}).`)
+      return
     }
-    return [...metaLines, headers.join(','), ...rows.map((r) => r.join(','))].join('\n')
+    const csvText = buildExpenseLedgerCsv(filteredWarranties, getExportMeta())
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' })
+    triggerBlobDownload(
+      blob,
+      `receiptvault_ledger_${spaceFilter}_${periodFilter}_${new Date().toISOString().split('T')[0]}.csv`
+    )
+    showToast(`Exported ${filteredWarranties.length} ledger rows to CSV!`)
   }
 
   function handleExportTaxCsv() {
@@ -1808,17 +1800,13 @@ export default function DashboardPage() {
       return
     }
 
-    const csvText = buildTaxCsvString(taxItems)
+    const csvText = buildExpenseLedgerCsv(taxItems, getExportMeta())
     const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `pan_vat_tax_${spaceFilter}_${periodFilter}_${new Date().toISOString().split('T')[0]}.csv`
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    URL.revokeObjectURL(url)
+    triggerBlobDownload(
+      blob,
+      `pan_vat_tax_${spaceFilter}_${periodFilter}_${new Date().toISOString().split('T')[0]}.csv`
+    )
+    showToast('CA / PAN-VAT Tax CSV downloaded!')
   }
 
   async function handleExportTaxZip() {
@@ -1835,10 +1823,17 @@ export default function DashboardPage() {
 
     setExportingZip(true)
     try {
+      const meta = getExportMeta()
       const zip = new JSZip()
-      zip.file(`pan_vat_summary_${spaceFilter}_${periodFilter}.csv`, buildTaxCsvString(taxItems))
+      zip.file(`00_CA_Summary_${spaceFilter}_${periodFilter}.txt`, buildCaSummaryText(taxItems, meta))
+      zip.file(`01_Expense_Ledger_${spaceFilter}_${periodFilter}.csv`, buildExpenseLedgerCsv(taxItems, meta))
+      zip.file(`02_VAT_Purchase_Register_${spaceFilter}_${periodFilter}.csv`, buildVatRegisterCsv(taxItems, meta))
 
-      const receiptsFolder = zip.folder('receipt_proofs')
+      const folders = {
+        VAT_Invoices: zip.folder('VAT_Invoices'),
+        PAN_Bills: zip.folder('PAN_Bills'),
+        General_Receipts: zip.folder('General_Receipts'),
+      }
       const downloadedReceiptIds = new Set<string>()
 
       for (const item of taxItems) {
@@ -1849,32 +1844,21 @@ export default function DashboardPage() {
         const { data, error } = await supabase.storage.from('receipts').download(filePath)
         if (error || !data) continue
 
-        const ext = filePath.split('.').pop() || 'jpg'
-        const safeMerchant = (item.receipts?.merchant_name || 'Receipt')
-          .replace(/[^a-zA-Z0-9_-]/g, '_')
-          .slice(0, 30)
-        const panTag = item.receipts?.seller_pan_vat
-          ? `_PAN${item.receipts.seller_pan_vat.replace(/[^0-9]/g, '')}`
-          : ''
-        const safeDate = item.receipts?.purchase_date || 'undated'
-        receiptsFolder?.file(
-          `${safeDate}_${safeMerchant}${panTag}_${item.receipt_id.slice(0, 6)}.${ext}`,
-          data
-        )
+        const loc = getZipProofLocation(item)
+        if (loc.folder && loc.filename) {
+          folders[loc.folder]?.file(loc.filename, data)
+        }
       }
 
       const zipBlob = await zip.generateAsync({ type: 'blob' })
-      const url = URL.createObjectURL(zipBlob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `pan_vat_bundle_${spaceFilter}_${periodFilter}_${new Date().toISOString().split('T')[0]}.zip`
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      URL.revokeObjectURL(url)
-      showToast('PAN/VAT CSV + Receipt Proofs ZIP downloaded!')
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to generate ZIP archive.')
+      triggerBlobDownload(
+        zipBlob,
+        `ca_tax_pack_${spaceFilter}_${periodFilter}_${new Date().toISOString().split('T')[0]}.zip`
+      )
+      showToast('Accountant CA Pack ZIP downloaded (CSV + VAT Register + Proof Folders)!')
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to generate ZIP archive.'
+      setErrorMsg(message)
     } finally {
       setExportingZip(false)
     }
@@ -2169,11 +2153,11 @@ export default function DashboardPage() {
           <span>Receipt & Warranty Vault</span>
         </div>
         <div className="flex items-center gap-3">
-          <Link href="/dashboard/settings" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 transition" title="Settings & Security"><Settings className="w-3.5 h-3.5 text-slate-600" /><span>Settings</span></Link>
-          <span className="hidden sm:inline text-xs text-slate-500">{userEmail}</span>
+          <Link href="/dashboard/settings" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 transition" title="Settings & Security"><Settings className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" /><span>Settings</span></Link>
+          <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400">{userEmail}</span>
           <button
             onClick={handleLogout}
-            className="flex items-center gap-1.5 text-sm text-slate-600 hover:text-slate-900"
+            className="flex items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
           >
             <LogOut className="w-4 h-4" />
             Log out
@@ -2222,8 +2206,8 @@ export default function DashboardPage() {
 
       <main className="max-w-4xl mx-auto p-6 space-y-6">
         {/* Vault Space Switcher & Fiscal Period Selector Bar */}
-        <section className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white border rounded-xl px-4 py-3 shadow-sm">
-          <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg self-start">
+        <section className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 shadow-sm">
+          <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg self-start">
             {[
               { id: 'all', label: 'All Spaces', icon: null },
               { id: 'personal', label: 'Personal', icon: User },
@@ -2238,8 +2222,8 @@ export default function DashboardPage() {
                   onClick={() => setSpaceFilter(sp.id as SpaceFilter)}
                   className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition ${
                     active
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   {Icon && <Icon className="w-3.5 h-3.5 text-emerald-600" />}
@@ -2251,11 +2235,11 @@ export default function DashboardPage() {
 
           <div className="flex items-center gap-2 flex-wrap">
             <Calendar className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span className="text-xs font-medium text-slate-600">Period:</span>
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Period:</span>
             <select
               value={periodFilter}
               onChange={(e) => setPeriodFilter(e.target.value as PeriodFilter)}
-              className="border rounded-lg px-3 py-1.5 text-xs bg-slate-50 font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
+              className="border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
               {Object.entries(PERIOD_RANGES).map(([key, cfg]) => (
                 <option key={key} value={key}>
@@ -2267,7 +2251,7 @@ export default function DashboardPage() {
             <button
               type="button"
               onClick={() => setShowInsights((v) => !v)}
-              className="border rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 flex items-center gap-1"
+              className="border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1"
             >
               <BarChart3 className="w-3.5 h-3.5 text-emerald-600" />
               <span>Insights</span>
@@ -2616,7 +2600,7 @@ export default function DashboardPage() {
         )}
 
         {/* Upload Card */}
-        <section className="bg-white rounded-xl border p-6 shadow-sm space-y-4">
+        <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <h2 className="text-lg font-semibold flex items-center gap-2">
               <Plus className="w-5 h-5 text-emerald-600" />
@@ -2644,7 +2628,7 @@ export default function DashboardPage() {
               multiple
               accept="image/*,application/pdf"
               onChange={(e) => handleFilesSelect(e.target.files)}
-              className="block w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200"
+              className="block w-full text-sm text-slate-500 dark:text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-slate-100 dark:file:bg-slate-800 file:text-slate-700 dark:file:text-slate-200 hover:file:bg-slate-200 dark:hover:bg-slate-700"
             />
 
             <input
@@ -3157,9 +3141,22 @@ export default function DashboardPage() {
         {/* Saved Items List */}
         <section className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold">
-              Your Protected Vault ({filteredWarranties.length})
-            </h2>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="text-lg font-semibold">
+                Your Protected Vault ({filteredWarranties.length})
+              </h2>
+              {filteredWarranties.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportFilteredCsv}
+                  title="Export currently filtered expense ledger to CSV"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  Export CSV
+                </button>
+              )}
+            </div>
 
             <div className="flex flex-col sm:flex-row flex-wrap gap-2 w-full sm:w-auto">
               <div className="relative flex-1 sm:w-60">
@@ -3276,7 +3273,7 @@ export default function DashboardPage() {
           {loadingList ? (
             <p className="text-sm text-slate-500">Loading your vault...</p>
           ) : filteredWarranties.length === 0 ? (
-            <div className="bg-white border rounded-xl p-8 text-center text-slate-500 text-sm">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-slate-500 dark:text-slate-400 text-sm">
               No matching records found for {PERIOD_RANGES[periodFilter].label}.
             </div>
           ) : (
@@ -3542,7 +3539,7 @@ export default function DashboardPage() {
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleUpdateSavedItem}
-            className="bg-white rounded-xl max-w-md w-full overflow-hidden shadow-xl max-h-[90vh] overflow-y-auto"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-md w-full overflow-hidden shadow-xl max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between px-5 py-3.5 border-b">
               <h3 className="font-semibold text-sm flex items-center gap-2">
