@@ -1,5 +1,6 @@
 package np.com.sanjaysubedi.vault;
 
+import android.content.Intent;
 import android.os.Bundle;
 import android.webkit.CookieManager;
 import androidx.activity.EdgeToEdge;
@@ -11,9 +12,18 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(ReceiptVaultLockPlugin.class);
         registerPlugin(ReceiptVaultExportPlugin.class);
+        registerPlugin(ReceiptVaultSharePlugin.class);
         super.onCreate(savedInstanceState);
+        ReceiptVaultSharePlugin.ingestIntent(this, getIntent());
         EdgeToEdge.enable(this);
         CookieManager.getInstance().setAcceptCookie(true);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        ReceiptVaultSharePlugin.ingestIntent(this, intent);
     }
 
     @Override

@@ -647,34 +647,102 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!userId || typeof window === 'undefined') return
     const params = new URLSearchParams(window.location.search)
-    if (params.get('shared') !== '1') return
+    if (params.get('shared') === '1') {
+      window.history.replaceState({}, '', '/dashboard')
 
-    window.history.replaceState({}, '', '/dashboard')
+      ;(async () => {
+        try {
+          if (!('caches' in window)) return
+          const cache = await caches.open('receipt-vault-share-cache')
+          const cachedRes = await cache.match('/shared-file')
+          if (!cachedRes) return
 
-    ;(async () => {
+          const blob = await cachedRes.blob()
+          const rawName = cachedRes.headers.get('X-Shared-Filename')
+          const fileName = rawName ? decodeURIComponent(rawName) : 'shared-receipt.jpg'
+          const file = new File([blob], fileName, {
+            type: blob.type || 'image/jpeg',
+          })
+
+          await cache.delete('/shared-file')
+
+          const dt = new DataTransfer()
+          dt.items.add(file)
+          await handleFilesSelect(dt.files)
+          showToast(`Loaded shared file: ${fileName}`)
+        } catch {
+          // Ignore cache read errors
+        }
+      })()
+    }
+
+    async function consumeNativeAndroidShares() {
       try {
-        if (!('caches' in window)) return
-        const cache = await caches.open('receipt-vault-share-cache')
-        const cachedRes = await cache.match('/shared-file')
-        if (!cachedRes) return
+        const cap = (window as unknown as {
+          Capacitor?: {
+            isNativePlatform?: () => boolean
+            getPlatform?: () => string
+            Plugins?: {
+              ReceiptVaultShare?: {
+                consumePendingShares?: () => Promise<{
+                  files?: Array<{
+                    filename: string
+                    mimeType: string
+                    base64Data: string
+                    sharedText?: string
+                  }>
+                }>
+              }
+            }
+          }
+        }).Capacitor
 
-        const blob = await cachedRes.blob()
-        const rawName = cachedRes.headers.get('X-Shared-Filename')
-        const fileName = rawName ? decodeURIComponent(rawName) : 'shared-receipt.jpg'
-        const file = new File([blob], fileName, {
-          type: blob.type || 'image/jpeg',
-        })
+        if (
+          !cap?.isNativePlatform?.() ||
+          cap?.getPlatform?.() !== 'android' ||
+          !cap?.Plugins?.ReceiptVaultShare?.consumePendingShares
+        ) {
+          return
+        }
 
-        await cache.delete('/shared-file')
+        const res = await cap.Plugins.ReceiptVaultShare.consumePendingShares()
+        const sharedItems = res?.files || []
+        if (sharedItems.length === 0) return
 
         const dt = new DataTransfer()
-        dt.items.add(file)
-        await handleFilesSelect(dt.files)
-        showToast(`Loaded shared file: ${fileName}`)
+        for (const item of sharedItems) {
+          const binary = atob(item.base64Data)
+          const bytes = new Uint8Array(binary.length)
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i)
+          }
+          const file = new File([bytes], item.filename || 'shared-receipt.jpg', {
+            type: item.mimeType || 'image/jpeg',
+          })
+          dt.items.add(file)
+        }
+
+        if (dt.files.length > 0) {
+          await handleFilesSelect(dt.files)
+          showToast(
+            dt.files.length === 1
+              ? `Loaded shared receipt: ${dt.files[0].name}`
+              : `Loaded ${dt.files.length} shared receipts`
+          )
+        }
       } catch {
-        // Ignore cache read errors
+        // Ignore native share read errors
       }
-    })()
+    }
+
+    void consumeNativeAndroidShares()
+    const onNativeShare = () => {
+      void consumeNativeAndroidShares()
+    }
+    window.addEventListener('receiptVaultShareReceived', onNativeShare)
+    return () => {
+      window.removeEventListener('receiptVaultShareReceived', onNativeShare)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId])
 
