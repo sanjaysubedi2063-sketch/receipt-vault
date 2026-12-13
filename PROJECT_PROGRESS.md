@@ -19,5 +19,5 @@
 
 ## Next Phases
 - [ ] **Phase 2 — Unified Expense Ledger, Badges & Filters:** Surface payment method, bill type, VAT-claimable, and reimbursable badges on cards; add filter chips (`Unbilled`, `VAT Invoices`, `Reimbursable`, `Payment Method`, `Category`) and quick status toggles.
-- [ ] **Phase 3 — Nepal Financial Overview & Shrawan–Ashadh Fiscal Year Analytics:** Add Personal vs Business spend cards, category/payment breakdowns, and Shrawan 1–Ashadh end fiscal year switcher.
+- [x] **Phase 3 — Nepal Financial Overview & Shrawan-Ashadh Fiscal Year Analytics:** Created `lib/nepal-fiscal.ts` with dynamic `This Month`, `Last 30 Days`, and Nepali Shrawan-Ashadh fiscal years (`FY 2083/84`, `FY 2082/83`, `FY 2081/82`); upgraded KPI overview to 4 financial cards (Total Spend & Personal/Business split, Claimable 13% VAT, Pending Reimbursements & Proof Coverage %, Protected Value); added clickable Category and Payment Method breakdowns with dark-mode support.
 - [ ] **Phase 4 — Accountant-Grade CA / Tax Export Pack & Dark Mode Polish:** Export enriched CSV (`Payment Method`, `Bill Type`, `VAT Claimable`, `Reimbursable`, `Notes`) + structured proof ZIP (`VAT_Invoices/`, `PAN_Bills/`, `General_Receipts/`) and polish dark-mode classes on dashboard surfaces.

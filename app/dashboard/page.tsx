@@ -30,6 +30,7 @@ import {
   type ExpenseCategory,
   type PaymentMethod,
 } from '@/lib/expense-config'
+import { PERIOD_RANGES, getPeriodRange, type PeriodFilter } from '@/lib/nepal-fiscal'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import JSZip from 'jszip'
@@ -164,7 +165,6 @@ interface EditDraft {
   is_reimbursable: boolean
 }
 
-type PeriodFilter = 'all' | 'fy_2083_84' | 'fy_2082_83' | 'ad_2026' | 'ad_2025'
 const WARRANTY_PRESETS = [
   { label: 'Receipt Only', months: 0, returnDays: 0 },
   { label: '7d Return', months: 0, returnDays: 7 },
@@ -185,13 +185,6 @@ const CATEGORY_PRESETS = [
 
 type SortMode = 'expiring_soon' | 'newest_purchase'
 
-const PERIOD_RANGES: Record<PeriodFilter, { label: string; start?: string; end?: string }> = {
-  all: { label: 'All Time' },
-  fy_2083_84: { label: 'Nepali FY 2083/84', start: '2026-07-17', end: '2027-07-16' },
-  fy_2082_83: { label: 'Nepali FY 2082/83', start: '2025-07-17', end: '2026-07-16' },
-  ad_2026: { label: 'Year 2026 (AD)', start: '2026-01-01', end: '2026-12-31' },
-  ad_2025: { label: 'Year 2025 (AD)', start: '2025-01-01', end: '2025-12-31' },
-}
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -522,7 +515,7 @@ export default function DashboardPage() {
   function matchesPeriod(purchaseDate?: string): boolean {
     if (periodFilter === 'all') return true
     if (!purchaseDate) return false
-    const range = PERIOD_RANGES[periodFilter]
+    const range = getPeriodRange(periodFilter)
     if (range.start && purchaseDate < range.start) return false
     if (range.end && purchaseDate > range.end) return false
     return true
@@ -1924,7 +1917,33 @@ export default function DashboardPage() {
   const taxRows = scopedWarranties.filter((w) => w.receipts?.is_tax_deductible)
   const reclaimableVatSummary = formatCurrencyTotals(taxRows, 'vat_amount')
 
-  // Spend & Category Insights Aggregation (Deduplicated per receipt)
+  const totalSpendSummary = formatCurrencyTotals(scopedWarranties) || 'NPR 0'
+  const personalScopedRows = scopedWarranties.filter(
+    (w) => (w.receipts?.vault_space || 'personal') === 'personal'
+  )
+  const businessScopedRows = scopedWarranties.filter(
+    (w) => w.receipts?.vault_space === 'business'
+  )
+  const personalSpendSummary = formatCurrencyTotals(personalScopedRows) || 'NPR 0'
+  const businessSpendSummary = formatCurrencyTotals(businessScopedRows) || 'NPR 0'
+
+  const vatClaimableRows = scopedWarranties.filter(
+    (w) =>
+      Boolean(w.receipts?.is_vat_claimable) ||
+      computeIsVatClaimable({
+        vaultSpace: w.receipts?.vault_space || 'personal',
+        sellerPanVat: w.receipts?.seller_pan_vat,
+        vatAmount: w.receipts?.vat_amount,
+      })
+  )
+  const vatClaimableSummary = formatCurrencyTotals(vatClaimableRows, 'vat_amount') || 'NPR 0'
+
+  const pendingReimbRows = scopedWarranties.filter(
+    (w) => Boolean(w.receipts?.is_reimbursable) && !w.receipts?.reimbursed_at
+  )
+  const pendingReimbSummary = formatCurrencyTotals(pendingReimbRows) || 'NPR 0'
+
+  // Spend, Category & Payment Insights Aggregation (Deduplicated per receipt)
   const uniqueScopedReceipts = Array.from(
     new Map(
       scopedWarranties
@@ -1933,19 +1952,50 @@ export default function DashboardPage() {
     ).values()
   )
 
+  const proofBackedReceiptCount = uniqueScopedReceipts.filter((r) => Boolean(r.file_path)).length
+  const unbilledReceiptCount = uniqueScopedReceipts.length - proofBackedReceiptCount
+  const proofCoveragePct =
+    uniqueScopedReceipts.length > 0
+      ? Math.round((proofBackedReceiptCount / uniqueScopedReceipts.length) * 100)
+      : 100
+
+  const personalRawTotal = uniqueScopedReceipts
+    .filter((r) => (r.vault_space || 'personal') === 'personal')
+    .reduce((sum, r) => sum + Number(r.total_amount || 0), 0)
+  const businessRawTotal = uniqueScopedReceipts
+    .filter((r) => r.vault_space === 'business')
+    .reduce((sum, r) => sum + Number(r.total_amount || 0), 0)
+  const combinedRawTotal = personalRawTotal + businessRawTotal
+  const personalSharePct =
+    combinedRawTotal > 0 ? Math.round((personalRawTotal / combinedRawTotal) * 100) : 0
+  const businessSharePct = combinedRawTotal > 0 ? 100 - personalSharePct : 0
+
   const categoryBreakdown = (() => {
     const map = new Map<
-      string,
-      { category: string; count: number; currencyTotals: Map<string, number>; rawSum: number }
+      ExpenseCategory,
+      {
+        categoryKey: ExpenseCategory
+        category: string
+        count: number
+        currencyTotals: Map<string, number>
+        rawSum: number
+      }
     >()
     for (const r of uniqueScopedReceipts) {
-      const cat = (r.category || 'General').trim() || 'General'
+      const catKey = normalizeCategory(r.category)
+      const catLabel = getCategoryMeta(catKey).label
       const curr = (r.currency || 'NPR').toUpperCase()
       const amt = Number(r.total_amount || 0)
-      if (!map.has(cat)) {
-        map.set(cat, { category: cat, count: 0, currencyTotals: new Map(), rawSum: 0 })
+      if (!map.has(catKey)) {
+        map.set(catKey, {
+          categoryKey: catKey,
+          category: catLabel,
+          count: 0,
+          currencyTotals: new Map(),
+          rawSum: 0,
+        })
       }
-      const entry = map.get(cat)!
+      const entry = map.get(catKey)!
       entry.count += 1
       entry.rawSum += amt
       entry.currencyTotals.set(curr, (entry.currencyTotals.get(curr) || 0) + amt)
@@ -1954,6 +2004,41 @@ export default function DashboardPage() {
   })()
 
   const maxCategorySum = categoryBreakdown[0]?.rawSum || 1
+
+  const paymentBreakdown = (() => {
+    const map = new Map<
+      PaymentMethod,
+      {
+        methodKey: PaymentMethod
+        label: string
+        count: number
+        currencyTotals: Map<string, number>
+        rawSum: number
+      }
+    >()
+    for (const r of uniqueScopedReceipts) {
+      const pmKey = normalizePaymentMethod(r.payment_method)
+      const pmLabel = getPaymentMethodMeta(pmKey).label
+      const curr = (r.currency || 'NPR').toUpperCase()
+      const amt = Number(r.total_amount || 0)
+      if (!map.has(pmKey)) {
+        map.set(pmKey, {
+          methodKey: pmKey,
+          label: pmLabel,
+          count: 0,
+          currencyTotals: new Map(),
+          rawSum: 0,
+        })
+      }
+      const entry = map.get(pmKey)!
+      entry.count += 1
+      entry.rawSum += amt
+      entry.currencyTotals.set(curr, (entry.currencyTotals.get(curr) || 0) + amt)
+    }
+    return Array.from(map.values()).sort((a, b) => b.rawSum - a.rawSum)
+  })()
+
+  const maxPaymentSum = paymentBreakdown[0]?.rawSum || 1
 
   const topMerchants = (() => {
     const map = new Map<
@@ -2196,40 +2281,50 @@ export default function DashboardPage() {
         </section>
 
         {/* Top Summary Stat Cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Card 1: Total Spend & Space Split */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
-            <p className="text-xs font-medium text-slate-500 uppercase">Active Protected Value</p>
-            <p className="text-xl font-bold text-slate-900 mt-1">
-              {formatCurrencyTotals(activeWarrantyRows)}
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400 uppercase">
+              Total Spend ({PERIOD_RANGES[periodFilter].shortLabel})
             </p>
-            <p className="text-xs text-slate-500 mt-1">
-              {activeWarrantyRows.length} active item{activeWarrantyRows.length === 1 ? '' : 's'}
-              {activeReturnCount > 0 ? ` • ${activeReturnCount} returnable` : ''}
+            <p className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+              {totalSpendSummary}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {spaceFilter === 'all' ? (
+                <>
+                  Personal: {personalSpendSummary} • Business: {businessSpendSummary}
+                </>
+              ) : (
+                <>
+                  {uniqueScopedReceipts.length} record{uniqueScopedReceipts.length === 1 ? '' : 's'} •{' '}
+                  {proofCoveragePct}% proof-backed
+                </>
+              )}
             </p>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
-            <p className="text-xs font-medium text-amber-600 uppercase">Expiring Within 30 Days</p>
-            <p className="text-2xl font-bold text-amber-700 mt-1">{expiringCount}</p>
-            <p className="text-xs text-slate-500 mt-1">30d / 7d / 1d email alerts active</p>
-          </div>
-
+          {/* Card 2: Claimable 13% VAT & Tax Exports */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm flex items-start justify-between gap-2">
-            <div>
-              <p className="text-xs font-medium text-blue-600 uppercase">Tax-Deductible Spend</p>
-              <p className="text-xl font-bold text-slate-900 mt-1">
-                {formatCurrencyTotals(taxRows)}
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400 uppercase">
+                Claimable 13% VAT
               </p>
-              <p className="text-xs text-slate-500 mt-1">
-                {taxRows.length} record{taxRows.length === 1 ? '' : 's'}
-                {reclaimableVatSummary ? ` • VAT: ${reclaimableVatSummary}` : ''}
+              <p className="text-xl font-bold text-slate-900 dark:text-white mt-1 truncate">
+                {vatClaimableSummary}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Tax-deductible: {formatCurrencyTotals(taxRows) || 'NPR 0'}
+                {reclaimableVatSummary && reclaimableVatSummary !== vatClaimableSummary
+                  ? ` • All VAT: ${reclaimableVatSummary}`
+                  : ''}
               </p>
             </div>
             <div className="flex flex-col gap-1.5 shrink-0">
               <button
                 onClick={handleExportTaxCsv}
                 title="Download PAN/VAT Tax CSV"
-                className="px-2.5 py-1.5 rounded-lg border text-xs font-medium text-slate-700 hover:bg-slate-100 flex items-center gap-1"
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1"
               >
                 <Download className="w-3.5 h-3.5" />
                 CSV
@@ -2238,7 +2333,7 @@ export default function DashboardPage() {
                 onClick={handleExportTaxZip}
                 disabled={exportingZip}
                 title="Download PAN/VAT CSV + All Receipt Files (ZIP)"
-                className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50 flex items-center gap-1"
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-emerald-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-emerald-500 disabled:opacity-50 flex items-center gap-1"
               >
                 {exportingZip ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2249,16 +2344,69 @@ export default function DashboardPage() {
               </button>
             </div>
           </div>
+
+          {/* Card 3: Reimbursements & Proof Coverage */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+            <p className="text-xs font-medium text-blue-600 dark:text-blue-400 uppercase">
+              Pending Reimbursements
+            </p>
+            <p className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+              {pendingReimbSummary}
+            </p>
+            <div className="flex items-center gap-2 flex-wrap mt-1 text-xs text-slate-500 dark:text-slate-400">
+              <button
+                type="button"
+                onClick={() => setStatusFilter('reimbursable')}
+                className="hover:underline text-blue-600 dark:text-blue-400 font-medium"
+              >
+                {pendingReimbRows.length} pending
+              </button>
+              <span>•</span>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('no_bill')}
+                className="hover:underline"
+              >
+                {proofCoveragePct}% with bill
+                {unbilledReceiptCount > 0 ? ` (${unbilledReceiptCount} unbilled)` : ''}
+              </button>
+            </div>
+          </div>
+
+          {/* Card 4: Warranty Protection & Expiring Alerts */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+            <p className="text-xs font-medium text-amber-600 dark:text-amber-400 uppercase">
+              Protected Value & Alerts
+            </p>
+            <p className="text-xl font-bold text-slate-900 dark:text-white mt-1">
+              {formatCurrencyTotals(activeWarrantyRows) || 'NPR 0'}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {activeWarrantyRows.length} active
+              {expiringCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('expiring')}
+                  className="ml-1.5 font-semibold text-amber-700 dark:text-amber-400 hover:underline"
+                >
+                  • {expiringCount} expiring in 30d
+                </button>
+              ) : (
+                ' • 0 expiring soon'
+              )}
+              {activeReturnCount > 0 ? ` • ${activeReturnCount} returnable` : ''}
+            </p>
+          </div>
         </section>
 
-        {/* Visual Spending & Category Insights Panel */}
+        {/* Visual Financial, Category & Payment Insights Panel */}
         {showInsights && uniqueScopedReceipts.length > 0 && (
-          <section className="bg-white border rounded-xl p-5 shadow-sm space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-800 flex items-center gap-2">
-                <BarChart3 className="w-4 h-4 text-emerald-600" />
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm space-y-5">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 <span>
-                  Spending & Category Insights ({uniqueScopedReceipts.length} receipt
+                  Nepal Financial Overview ({uniqueScopedReceipts.length} record
                   {uniqueScopedReceipts.length === 1 ? '' : 's'})
                 </span>
               </h2>
@@ -2272,14 +2420,37 @@ export default function DashboardPage() {
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* Left: Spend by Category Bars */}
+            {spaceFilter === 'all' && combinedRawTotal > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-sky-700 dark:text-sky-400">
+                    Personal ({personalSharePct}%) • {personalSpendSummary}
+                  </span>
+                  <span className="font-medium text-purple-700 dark:text-purple-400">
+                    Business ({businessSharePct}%) • {businessSpendSummary}
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden flex">
+                  <div
+                    className="h-full bg-sky-500 transition-all"
+                    style={{ width: `${personalSharePct}%` }}
+                  />
+                  <div
+                    className="h-full bg-purple-500 transition-all"
+                    style={{ width: `${businessSharePct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {/* Column 1: Spend by Category (Click to Filter) */}
               <div className="space-y-2.5">
-                <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                   Spend by Category
                 </p>
                 <div className="space-y-2.5">
-                  {categoryBreakdown.slice(0, 5).map((cat) => {
+                  {categoryBreakdown.slice(0, 6).map((cat) => {
                     const pct = Math.max(6, Math.round((cat.rawSum / maxCategorySum) * 100))
                     const amountLabel = Array.from(cat.currencyTotals.entries())
                       .map(
@@ -2287,37 +2458,103 @@ export default function DashboardPage() {
                           `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
                       )
                       .join(' • ')
+                    const isSelected = categoryFilter === cat.categoryKey
 
                     return (
-                      <div key={cat.category} className="space-y-1">
+                      <button
+                        key={cat.categoryKey}
+                        type="button"
+                        onClick={() =>
+                          setCategoryFilter(isSelected ? 'all' : cat.categoryKey)
+                        }
+                        title="Click to filter ledger by this category"
+                        className={`w-full text-left space-y-1 rounded-lg p-1 -m-1 transition ${
+                          isSelected
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 ring-1 ring-emerald-400'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                        }`}
+                      >
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium text-slate-800">
+                          <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
                             {cat.category}{' '}
                             <span className="text-slate-400 font-normal">({cat.count})</span>
                           </span>
-                          <span className="font-semibold text-slate-700">{amountLabel}</span>
+                          <span className="font-semibold text-slate-700 dark:text-slate-200 shrink-0 ml-2">
+                            {amountLabel}
+                          </span>
                         </div>
-                        <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                        <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                           <div
                             className="h-full bg-emerald-500 rounded-full transition-all"
                             style={{ width: `${pct}%` }}
                           />
                         </div>
-                      </div>
+                      </button>
                     )
                   })}
                 </div>
               </div>
 
-              {/* Right: Top Merchants & Monthly Trend */}
+              {/* Column 2: Spend by Payment Method (Click to Filter) */}
+              <div className="space-y-2.5">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                  Spend by Payment Method
+                </p>
+                <div className="space-y-2.5">
+                  {paymentBreakdown.map((pm) => {
+                    const pct = Math.max(6, Math.round((pm.rawSum / maxPaymentSum) * 100))
+                    const amountLabel = Array.from(pm.currencyTotals.entries())
+                      .map(
+                        ([curr, sum]) =>
+                          `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
+                      )
+                      .join(' • ')
+                    const isSelected = paymentFilter === pm.methodKey
+
+                    return (
+                      <button
+                        key={pm.methodKey}
+                        type="button"
+                        onClick={() =>
+                          setPaymentFilter(isSelected ? 'all' : pm.methodKey)
+                        }
+                        title="Click to filter ledger by this payment method"
+                        className={`w-full text-left space-y-1 rounded-lg p-1 -m-1 transition ${
+                          isSelected
+                            ? 'bg-sky-50 dark:bg-sky-950/40 ring-1 ring-sky-400'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-slate-800 dark:text-slate-200">
+                            {pm.label}{' '}
+                            <span className="text-slate-400 font-normal">({pm.count})</span>
+                          </span>
+                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            {amountLabel}
+                          </span>
+                        </div>
+                        <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-sky-500 rounded-full transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* Column 3: Top Merchants & Monthly Trend */}
               <div className="space-y-4">
                 <div className="space-y-2">
-                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
                     <Store className="w-3.5 h-3.5 text-slate-400" />
                     <span>Top Merchants</span>
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {topMerchants.map((m) => {
+                  <div className="grid grid-cols-1 gap-2">
+                    {topMerchants.slice(0, 3).map((m) => {
                       const amountLabel = Array.from(m.currencyTotals.entries())
                         .map(
                           ([curr, sum]) =>
@@ -2327,19 +2564,19 @@ export default function DashboardPage() {
                       return (
                         <div
                           key={m.merchant}
-                          className="bg-slate-50 border rounded-lg px-3 py-2 flex flex-col justify-between"
+                          className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
                         >
-                          <span className="text-xs font-medium text-slate-800 truncate">
-                            {m.merchant}
-                          </span>
-                          <div className="flex items-center justify-between mt-1">
-                            <span className="text-[11px] text-slate-400">
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                              {m.merchant}
+                            </p>
+                            <p className="text-[11px] text-slate-400">
                               {m.count} bill{m.count === 1 ? '' : 's'}
-                            </span>
-                            <span className="text-xs font-semibold text-slate-700">
-                              {amountLabel}
-                            </span>
+                            </p>
                           </div>
+                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 shrink-0">
+                            {amountLabel}
+                          </span>
                         </div>
                       )
                     })}
@@ -2348,10 +2585,10 @@ export default function DashboardPage() {
 
                 {monthlyTrend.length > 0 && (
                   <div className="space-y-2">
-                    <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                       Monthly Spend Trend
                     </p>
-                    <div className="grid grid-cols-6 gap-2 items-end h-20 pt-2 px-1 bg-slate-50 border rounded-lg">
+                    <div className="grid grid-cols-6 gap-2 items-end h-20 pt-2 px-1 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-lg">
                       {monthlyTrend.map((m) => {
                         const barHeight = Math.max(14, Math.round((m.rawSum / maxMonthlySum) * 100))
                         return (
@@ -2361,10 +2598,10 @@ export default function DashboardPage() {
                             className="flex flex-col items-center justify-end h-full pb-1.5 gap-1"
                           >
                             <div
-                              className="w-full max-w-[26px] bg-slate-800 rounded-t transition-all"
+                              className="w-full max-w-[26px] bg-slate-800 dark:bg-emerald-500 rounded-t transition-all"
                               style={{ height: `${barHeight}%` }}
                             />
-                            <span className="text-[10px] text-slate-500 font-medium">
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
                               {m.monthKey.slice(5)}
                             </span>
                           </div>
