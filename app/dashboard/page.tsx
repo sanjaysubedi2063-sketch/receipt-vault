@@ -32,6 +32,12 @@ import {
 } from '@/lib/expense-config'
 import { PERIOD_RANGES, getPeriodRange, type PeriodFilter } from '@/lib/nepal-fiscal'
 import {
+  FISCAL_MONTH_OPTIONS,
+  formatBsIso,
+  formatBsShort,
+  getBsMonthNumber,
+} from '@/lib/bikram-sambat'
+import {
   buildCaSummaryText,
   buildExpenseLedgerCsv,
   buildVatRegisterCsv,
@@ -301,6 +307,7 @@ export default function DashboardPage() {
   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all')
   const [togglingReimbReceiptId, setTogglingReimbReceiptId] = useState<string | null>(null)
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all')
+  const [bsMonthFilter, setBsMonthFilter] = useState<'all' | number>('all')
   const [sortMode, setSortMode] = useState<SortMode>('expiring_soon')
 
   // Batch upload, compression & AI extraction queue state
@@ -519,11 +526,16 @@ export default function DashboardPage() {
   }
 
   function matchesPeriod(purchaseDate?: string): boolean {
-    if (periodFilter === 'all') return true
-    if (!purchaseDate) return false
-    const range = getPeriodRange(periodFilter)
-    if (range.start && purchaseDate < range.start) return false
-    if (range.end && purchaseDate > range.end) return false
+    if (periodFilter !== 'all') {
+      if (!purchaseDate) return false
+      const range = getPeriodRange(periodFilter)
+      if (range.start && purchaseDate < range.start) return false
+      if (range.end && purchaseDate > range.end) return false
+    }
+    if (bsMonthFilter !== 'all') {
+      const m = getBsMonthNumber(purchaseDate)
+      if (m !== bsMonthFilter) return false
+    }
     return true
   }
 
@@ -1759,7 +1771,11 @@ export default function DashboardPage() {
       businessName: userSettings.businessName,
       businessPanVat: userSettings.businessPanVat,
       spaceLabel,
-      periodLabel: PERIOD_RANGES[periodFilter].label,
+      periodLabel:
+        PERIOD_RANGES[periodFilter].label +
+        (bsMonthFilter !== 'all'
+          ? ` - ${FISCAL_MONTH_OPTIONS.find((m) => m.month === bsMonthFilter)?.label || ''}`
+          : ''),
     }
   }
 
@@ -2111,7 +2127,9 @@ export default function DashboardPage() {
         pmLabel.includes(q) ||
         billLabel.includes(q) ||
         (w.receipts?.seller_pan_vat || '').toLowerCase().includes(q) ||
-        (w.receipts?.invoice_number || '').toLowerCase().includes(q)
+        (w.receipts?.invoice_number || '').toLowerCase().includes(q) ||
+        formatBsIso(w.receipts?.purchase_date).toLowerCase().includes(q) ||
+        formatBsShort(w.receipts?.purchase_date).toLowerCase().includes(q)
 
       if (!matchesSearch) return false
       if (categoryFilter !== 'all' && rowCategory !== categoryFilter) return false
@@ -2244,6 +2262,22 @@ export default function DashboardPage() {
               {Object.entries(PERIOD_RANGES).map(([key, cfg]) => (
                 <option key={key} value={key}>
                   {cfg.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by Nepali BS month"
+              value={bsMonthFilter === 'all' ? 'all' : String(bsMonthFilter)}
+              onChange={(e) =>
+                setBsMonthFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))
+              }
+              className="border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value="all">All BS Months</option>
+              {FISCAL_MONTH_OPTIONS.map((m) => (
+                <option key={m.month} value={m.month}>
+                  {m.label}
                 </option>
               ))}
             </select>
@@ -3382,6 +3416,9 @@ export default function DashboardPage() {
                       </div>
                       <p className="text-xs text-slate-500">
                         {w.receipts?.merchant_name} • Purchased {w.receipts?.purchase_date}
+                        {formatBsShort(w.receipts?.purchase_date)
+                          ? ` (${formatBsShort(w.receipts?.purchase_date)} BS)`
+                          : ''}
                         {w.receipts?.invoice_number ? ` • Bill #${w.receipts.invoice_number}` : ''}
                         {w.receipts?.total_amount
                           ? ` • ${w.receipts.currency} ${w.receipts.total_amount}`

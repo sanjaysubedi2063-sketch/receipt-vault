@@ -9,6 +9,7 @@ import {
   type BillType,
   type PaymentMethod,
 } from '@/lib/expense-config'
+import { formatBsIso } from '@/lib/bikram-sambat'
 
 export interface ExportableWarrantyRow {
   id: string
@@ -139,7 +140,8 @@ export function buildExpenseLedgerCsv(
   meta: CaExportMetadata
 ): string {
   const headers = [
-    'Purchase Date',
+    'Purchase Date (AD)',
+    'Purchase Date (BS)',
     'Vault Space',
     'Seller Name',
     'Seller PAN/VAT No',
@@ -184,6 +186,7 @@ export function buildExpenseLedgerCsv(
 
     return [
       escapeCsvCell(w.receipts?.purchase_date || ''),
+      escapeCsvCell(formatBsIso(w.receipts?.purchase_date)),
       escapeCsvCell((w.receipts?.vault_space || 'personal').toUpperCase()),
       escapeCsvCell(w.receipts?.merchant_name || ''),
       escapeCsvCell(w.receipts?.seller_pan_vat || ''),
@@ -226,7 +229,8 @@ export function buildVatRegisterCsv(
   )
 
   const headers = [
-    'Purchase Date',
+    'Purchase Date (AD)',
+    'Purchase Date (BS)',
     'Invoice No',
     'Seller Name',
     'Seller PAN/VAT No',
@@ -252,6 +256,7 @@ export function buildVatRegisterCsv(
     const proofLoc = getZipProofLocation(w)
     return [
       escapeCsvCell(w.receipts?.purchase_date || ''),
+      escapeCsvCell(formatBsIso(w.receipts?.purchase_date)),
       escapeCsvCell(w.receipts?.invoice_number || ''),
       escapeCsvCell(w.receipts?.merchant_name || ''),
       escapeCsvCell(w.receipts?.seller_pan_vat || ''),
@@ -268,6 +273,7 @@ export function buildVatRegisterCsv(
 
   const totalsRow = [
     escapeCsvCell('TOTAL'),
+    '',
     '',
     escapeCsvCell(`${uniqueByReceipt.length} VAT bills`),
     '',
