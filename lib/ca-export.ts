@@ -65,15 +65,28 @@ export function resolveExportBillType(row: ExportableWarrantyRow): BillType {
   )
 }
 
+export type NepalVatBracket = '13%' | '5%' | '0%'
+
+export function detectNepalVatBracket(row: ExportableWarrantyRow): NepalVatBracket {
+  const vat = Number(row.receipts?.vat_amount || 0)
+  if (vat <= 0) return '0%'
+  const { taxable } = getAmounts(row)
+  if (taxable > 0) {
+    const ratio = vat / taxable
+    // Finance Act 2083 (FY 2083/84): 5% reduced VAT (ride-sharing/delivery/electricity) is non-claimable
+    if (ratio >= 0.035 && ratio <= 0.075) return '5%'
+  }
+  return '13%'
+}
+
 export function resolveExportVatClaimable(row: ExportableWarrantyRow): boolean {
-  return (
-    Boolean(row.receipts?.is_vat_claimable) ||
-    computeIsVatClaimable({
-      vaultSpace: row.receipts?.vault_space || 'personal',
-      sellerPanVat: row.receipts?.seller_pan_vat,
-      vatAmount: row.receipts?.vat_amount,
-    })
-  )
+  if (Boolean(row.receipts?.is_vat_claimable)) return true
+  if (detectNepalVatBracket(row) !== '13%') return false
+  return computeIsVatClaimable({
+    vaultSpace: row.receipts?.vault_space || 'personal',
+    sellerPanVat: row.receipts?.seller_pan_vat,
+    vatAmount: row.receipts?.vat_amount,
+  })
 }
 
 export function getZipProofLocation(row: ExportableWarrantyRow): {
@@ -236,8 +249,9 @@ export function buildVatRegisterCsv(
     'Seller PAN/VAT No',
     'Category',
     'Payment Method',
+    'VAT Rate',
     'Taxable Amount',
-    'VAT (13%)',
+    'VAT Amount',
     'Total Amount',
     'Currency',
     'VAT Claimable',
@@ -262,6 +276,7 @@ export function buildVatRegisterCsv(
       escapeCsvCell(w.receipts?.seller_pan_vat || ''),
       escapeCsvCell(getCategoryMeta(normalizeCategory(w.receipts?.category)).label),
       escapeCsvCell(getPaymentMethodMeta(normalizePaymentMethod(w.receipts?.payment_method)).label),
+      escapeCsvCell(detectNepalVatBracket(w)),
       taxable,
       vat,
       total,
@@ -276,6 +291,7 @@ export function buildVatRegisterCsv(
     '',
     '',
     escapeCsvCell(`${uniqueByReceipt.length} VAT bills`),
+    '',
     '',
     '',
     '',

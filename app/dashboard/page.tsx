@@ -36,11 +36,13 @@ import {
   formatBsIso,
   formatBsShort,
   getBsMonthNumber,
+  getNextVatFilingDeadline,
 } from '@/lib/bikram-sambat'
 import {
   buildCaSummaryText,
   buildExpenseLedgerCsv,
   buildVatRegisterCsv,
+  detectNepalVatBracket,
   getZipProofLocation,
 } from '@/lib/ca-export'
 import Link from 'next/link'
@@ -302,6 +304,7 @@ export default function DashboardPage() {
     | 'expiring'
     | 'expired'
     | 'receipt_only'
+    | 'audit_issues'
   >('all')
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExpenseCategory>('all')
   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all')
@@ -1930,11 +1933,12 @@ export default function DashboardPage() {
   const vatClaimableRows = scopedWarranties.filter(
     (w) =>
       Boolean(w.receipts?.is_vat_claimable) ||
-      computeIsVatClaimable({
-        vaultSpace: w.receipts?.vault_space || 'personal',
-        sellerPanVat: w.receipts?.seller_pan_vat,
-        vatAmount: w.receipts?.vat_amount,
-      })
+      (detectNepalVatBracket(w) === '13%' &&
+        computeIsVatClaimable({
+          vaultSpace: w.receipts?.vault_space || 'personal',
+          sellerPanVat: w.receipts?.seller_pan_vat,
+          vatAmount: w.receipts?.vat_amount,
+        }))
   )
   const vatClaimableSummary = formatCurrencyTotals(vatClaimableRows, 'vat_amount') || 'NPR 0'
 
@@ -2099,6 +2103,109 @@ export default function DashboardPage() {
     Boolean(w.receipts?.is_reimbursable)
   ).length
 
+  // Business & Tax CA Audit-Readiness Checks
+  const vatFilingDeadline = getNextVatFilingDeadline()
+
+  const { auditIssuesByReceiptId, auditMetrics } = (() => {
+    const map = new Map<string, string[]>()
+    const invoiceKeyCounts = new Map<string, number>()
+    const vendorTotalsWithoutPan = new Map<string, { name: string; total: number; receiptIds: string[] }>()
+
+    const candidateReceipts = Array.from(
+      new Map(
+        scopedWarranties
+          .filter(
+            (w) =>
+              w.receipts &&
+              (w.receipts.vault_space === 'business' || Boolean(w.receipts.is_tax_deductible))
+          )
+          .map((w) => [w.receipt_id, w])
+      ).values()
+    )
+
+    for (const w of candidateReceipts) {
+      const r = w.receipts!
+      const pan = (r.seller_pan_vat || '').replace(/[^0-9]/g, '')
+      const inv = (r.invoice_number || '').trim().toLowerCase()
+      if (pan.length === 9 && inv) {
+        const dupKey = `${pan}::${inv}`
+        invoiceKeyCounts.set(dupKey, (invoiceKeyCounts.get(dupKey) || 0) + 1)
+      }
+      if (pan.length !== 9) {
+        const vendorKey = (r.merchant_name || 'Unknown').trim().toLowerCase()
+        const entry = vendorTotalsWithoutPan.get(vendorKey) || {
+          name: r.merchant_name || 'Unknown',
+          total: 0,
+          receiptIds: [],
+        }
+        entry.total += Number(r.total_amount || 0)
+        entry.receiptIds.push(w.receipt_id)
+        vendorTotalsWithoutPan.set(vendorKey, entry)
+      }
+    }
+
+    const anusuchi13Over1LReceiptIds = new Set<string>()
+    let anusuchi13VendorCount = 0
+    for (const entry of vendorTotalsWithoutPan.values()) {
+      if (entry.total > 100000) {
+        anusuchi13VendorCount += 1
+        for (const id of entry.receiptIds) anusuchi13Over1LReceiptIds.add(id)
+      }
+    }
+
+    let missingPanCount = 0
+    let missingInvoiceCount = 0
+    let missingProofCount = 0
+    let duplicateBillCount = 0
+
+    for (const w of candidateReceipts) {
+      const r = w.receipts!
+      const issues: string[] = []
+      const pan = (r.seller_pan_vat || '').replace(/[^0-9]/g, '')
+      const inv = (r.invoice_number || '').trim()
+
+      if (pan.length !== 9) {
+        issues.push('Missing/invalid 9-digit PAN')
+        missingPanCount += 1
+      }
+      if (!inv) {
+        issues.push('Missing invoice #')
+        missingInvoiceCount += 1
+      }
+      if (!r.file_path) {
+        issues.push('Missing bill proof')
+        missingProofCount += 1
+      }
+      if (pan.length === 9 && inv) {
+        const dupKey = `${pan}::${inv.toLowerCase()}`
+        if ((invoiceKeyCounts.get(dupKey) || 0) > 1) {
+          issues.push('Duplicate PAN + invoice #')
+          duplicateBillCount += 1
+        }
+      }
+      if (anusuchi13Over1LReceiptIds.has(w.receipt_id)) {
+        issues.push('Anusuchi 13 (>NPR 1L) PAN required')
+      }
+
+      if (issues.length > 0) {
+        map.set(w.receipt_id, issues)
+      }
+    }
+
+    return {
+      auditIssuesByReceiptId: map,
+      auditMetrics: {
+        checkedCount: candidateReceipts.length,
+        flaggedReceiptCount: map.size,
+        missingPanCount,
+        missingInvoiceCount,
+        missingProofCount,
+        duplicateBillCount,
+        anusuchi13VendorCount,
+      },
+    }
+  })()
+
   // Filter, search & sort logic
   const filteredWarranties = scopedWarranties
     .filter((w) => {
@@ -2136,6 +2243,7 @@ export default function DashboardPage() {
       if (paymentFilter !== 'all' && rowPayment !== paymentFilter) return false
       if (statusFilter === 'vat_invoices') return rowBillType === 'vat_invoice'
       if (statusFilter === 'no_bill') return !w.receipts?.file_path || rowBillType === 'no_bill'
+      if (statusFilter === 'audit_issues') return (auditIssuesByReceiptId.get(w.receipt_id)?.length || 0) > 0
       if (statusFilter === 'reimbursable') return Boolean(w.receipts?.is_reimbursable)
       if (statusFilter === 'returnable') return hasActiveReturn
       if (statusFilter === 'active') return hasWarranty && daysLeft > 30
@@ -2416,6 +2524,97 @@ export default function DashboardPage() {
             </p>
           </div>
         </section>
+
+        {/* Business CA Audit-Readiness & IRD BS Filing Countdown Strip */}
+        {(spaceFilter === 'business' || auditMetrics.checkedCount > 0) && (
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3.5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className={`inline-block w-2 h-2 rounded-full ${
+                    auditMetrics.flaggedReceiptCount === 0 ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`}
+                />
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  CA Audit Readiness ({auditMetrics.checkedCount} business/tax bill
+                  {auditMetrics.checkedCount === 1 ? '' : 's'})
+                </span>
+                {vatFilingDeadline && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                      vatFilingDeadline.isUrgent
+                        ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800'
+                        : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    Today: {vatFilingDeadline.todayBsLabel} • {vatFilingDeadline.filingPeriodLabel} return due{' '}
+                    {vatFilingDeadline.dueDateBsLabel} (
+                    {vatFilingDeadline.daysRemaining === 0
+                      ? 'Due today'
+                      : `${vatFilingDeadline.daysRemaining}d left`})
+                  </span>
+                )}
+              </div>
+
+              {auditMetrics.flaggedReceiptCount === 0 ? (
+                <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                  All business/tax bills have 9-digit PANs, invoice numbers, and attached proofs.
+                </p>
+              ) : (
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                  {auditMetrics.anusuchi13VendorCount > 0 && (
+                    <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800">
+                      Anusuchi 13 (&gt;NPR 1L) missing PAN: {auditMetrics.anusuchi13VendorCount} vendor
+                      {auditMetrics.anusuchi13VendorCount === 1 ? '' : 's'}
+                    </span>
+                  )}
+                  {auditMetrics.missingPanCount > 0 && (
+                    <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800">
+                      Missing 9-digit PAN: {auditMetrics.missingPanCount}
+                    </span>
+                  )}
+                  {auditMetrics.missingInvoiceCount > 0 && (
+                    <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800">
+                      Missing Invoice #: {auditMetrics.missingInvoiceCount}
+                    </span>
+                  )}
+                  {auditMetrics.missingProofCount > 0 && (
+                    <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800">
+                      Missing Proof: {auditMetrics.missingProofCount}
+                    </span>
+                  )}
+                  {auditMetrics.duplicateBillCount > 0 && (
+                    <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800">
+                      Duplicate Bill #: {auditMetrics.duplicateBillCount}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {auditMetrics.flaggedReceiptCount > 0 && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setStatusFilter(statusFilter === 'audit_issues' ? 'all' : 'audit_issues')
+                  }
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                    statusFilter === 'audit_issues'
+                      ? 'bg-slate-900 dark:bg-slate-700 text-white'
+                      : 'bg-amber-600 text-white hover:bg-amber-500'
+                  }`}
+                >
+                  {statusFilter === 'audit_issues'
+                    ? 'Showing Flagged Bills'
+                    : `Review ${auditMetrics.flaggedReceiptCount} Flagged Bill${
+                        auditMetrics.flaggedReceiptCount === 1 ? '' : 's'
+                      }`}
+                </button>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Visual Financial, Category & Payment Insights Panel */}
         {showInsights && uniqueScopedReceipts.length > 0 && (
@@ -3250,6 +3449,14 @@ export default function DashboardPage() {
           <div className="flex flex-wrap items-center gap-2">
             {[
               { id: 'all', label: 'All' },
+              ...(auditMetrics.flaggedReceiptCount > 0
+                ? [
+                    {
+                      id: 'audit_issues' as const,
+                      label: `Needs Fix (${auditMetrics.flaggedReceiptCount})`,
+                    },
+                  ]
+                : []),
               {
                 id: 'vat_invoices',
                 label: `VAT Invoices${vatInvoiceCount > 0 ? ` (${vatInvoiceCount})` : ''}`,
@@ -3329,11 +3536,13 @@ export default function DashboardPage() {
                 const billTypeMeta = getBillTypeMeta(billType)
                 const isVatClaimable =
                   Boolean(w.receipts?.is_vat_claimable) ||
-                  computeIsVatClaimable({
-                    vaultSpace: space,
-                    sellerPanVat: w.receipts?.seller_pan_vat,
-                    vatAmount: w.receipts?.vat_amount,
-                  })
+                  (detectNepalVatBracket(w) === '13%' &&
+                    computeIsVatClaimable({
+                      vaultSpace: space,
+                      sellerPanVat: w.receipts?.seller_pan_vat,
+                      vatAmount: w.receipts?.vat_amount,
+                    }))
+                const rowAuditIssues = auditIssuesByReceiptId.get(w.receipt_id) || []
                 const isReimbursable = Boolean(w.receipts?.is_reimbursable)
                 const isReimbursed = Boolean(w.receipts?.reimbursed_at)
 
@@ -3413,6 +3622,14 @@ export default function DashboardPage() {
                             PAN/VAT: {w.receipts.seller_pan_vat}
                           </span>
                         )}
+                        {rowAuditIssues.map((issue) => (
+                          <span
+                            key={issue}
+                            className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800"
+                          >
+                            {issue}
+                          </span>
+                        ))}
                       </div>
                       <p className="text-xs text-slate-500">
                         {w.receipts?.merchant_name} • Purchased {w.receipts?.purchase_date}

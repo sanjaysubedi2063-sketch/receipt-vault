@@ -106,3 +106,56 @@ export function formatBsShort(isoDate?: string | null): string {
 export function getBsMonthNumber(isoDate?: string | null): number | null {
   return adToBs(isoDate)?.month ?? null
 }
+
+export interface VatFilingDeadlineInfo {
+  todayBsLabel: string
+  filingPeriodLabel: string
+  dueDateBsLabel: string
+  daysRemaining: number
+  isUrgent: boolean
+}
+
+export function getNextVatFilingDeadline(todayIso?: string): VatFilingDeadlineInfo | null {
+  const iso =
+    todayIso ||
+    (() => {
+      const now = new Date()
+      const y = now.getFullYear()
+      const m = String(now.getMonth() + 1).padStart(2, '0')
+      const d = String(now.getDate()).padStart(2, '0')
+      return `${y}-${m}-${d}`
+    })()
+
+  const bs = adToBs(iso)
+  if (!bs) return null
+
+  const yearIdx = bs.year - BS_START_YEAR
+  if (yearIdx < 0 || yearIdx >= BS_MONTH_DAYS.length) return null
+
+  const daysInMonth = BS_MONTH_DAYS[yearIdx][bs.month - 1]
+  const todayBsLabel = `${bs.day} ${bs.monthName} ${bs.year} BS`
+
+  if (bs.day <= 25) {
+    const prevMonthIdx = bs.month === 1 ? 11 : bs.month - 2
+    const prevYear = bs.month === 1 ? bs.year - 1 : bs.year
+    const daysRemaining = 25 - bs.day
+    return {
+      todayBsLabel,
+      filingPeriodLabel: `${NEPALI_MONTH_NAMES[prevMonthIdx]} ${prevYear}`,
+      dueDateBsLabel: `25 ${bs.monthName} ${bs.year} BS`,
+      daysRemaining,
+      isUrgent: daysRemaining <= 5,
+    }
+  }
+
+  const nextMonthIdx = bs.month === 12 ? 0 : bs.month
+  const nextYear = bs.month === 12 ? bs.year + 1 : bs.year
+  const daysRemaining = daysInMonth - bs.day + 25
+  return {
+    todayBsLabel,
+    filingPeriodLabel: `${bs.monthName} ${bs.year}`,
+    dueDateBsLabel: `25 ${NEPALI_MONTH_NAMES[nextMonthIdx]} ${nextYear} BS`,
+    daysRemaining,
+    isUrgent: daysRemaining <= 5,
+  }
+}
