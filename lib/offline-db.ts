@@ -1,4 +1,4 @@
-const DB_NAME = 'rv-offline-vault'
+﻿const DB_NAME = 'rv-offline-vault'
 const DB_VERSION = 2
 const WARRANTIES_STORE = 'warranties'
 const MEDIA_INDEX_STORE = 'media_index'
@@ -182,10 +182,15 @@ export async function clearOfflineVault(): Promise<void> {
     if ('caches' in window) await window.caches.delete(MEDIA_CACHE_NAME)
     const db = await openVaultDb()
     if (db) {
-      const tx = db.transaction([WARRANTIES_STORE, MEDIA_INDEX_STORE, PENDING_UPLOADS_STORE], 'readwrite')
-      tx.objectStore(WARRANTIES_STORE).clear()
-      tx.objectStore(MEDIA_INDEX_STORE).clear()
-      tx.objectStore(PENDING_UPLOADS_STORE).clear()
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction([WARRANTIES_STORE, MEDIA_INDEX_STORE, PENDING_UPLOADS_STORE], 'readwrite')
+        tx.objectStore(WARRANTIES_STORE).clear()
+        tx.objectStore(MEDIA_INDEX_STORE).clear()
+        tx.objectStore(PENDING_UPLOADS_STORE).clear()
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => resolve()
+        tx.onabort = () => resolve()
+      })
     }
   } catch {}
 }

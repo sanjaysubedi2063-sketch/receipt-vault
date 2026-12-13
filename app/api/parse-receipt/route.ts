@@ -1,6 +1,13 @@
-import { NextResponse } from 'next/server'
+﻿import { NextResponse } from 'next/server'
 import { GoogleGenAI, Type } from '@google/genai'
 import { createClient } from '@/lib/supabase/server'
+import {
+  EXPENSE_CATEGORY_VALUES,
+  PAYMENT_METHOD_VALUES,
+  computeBillType,
+  normalizeCategory,
+  normalizePaymentMethod,
+} from '@/lib/expense-config'
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! })
 
@@ -84,16 +91,19 @@ export async function POST(req: Request) {
             mimeType: file.type,
           },
         },
-        `Extract receipt or tax invoice details from this document and return valid JSON.
+        `Extract receipt, expense slip, or tax invoice details from this document and return valid JSON.
 Rules:
 1. Date Conversion: If the document shows a Nepali Bikram Sambat (BS) date (e.g., year 2080-2090 like 2083/08/12 or 08/12/2083), convert it accurately to the Gregorian (AD) date in YYYY-MM-DD format. If no date is readable, use ${todayAD}.
 2. Currency: Detect the currency code (e.g., NPR for Rs., USD for $, INR for Rs/INR). Default to NPR if it is a Nepali store/institution, otherwise USD.
 3. Nepali PAN / VAT & Tax Split:
-   - Extract the seller's 9-digit PAN or VAT registration number into seller_pan_vat (leave empty string if not shown).
-   - Extract the invoice or bill number into invoice_number (leave empty string if not shown).
-   - If the invoice separates Taxable Amount and VAT (typically 13% in Nepal), populate taxable_amount and vat_amount. If it is a non-VAT PAN bill or general receipt without separate VAT, set vat_amount to 0 and taxable_amount to total_amount.
-4. Store Return / Exchange Window: If the receipt states a return or exchange window (e.g., "Exchange within 7 days", "14-day return policy", "30 days return"), set return_window_days to that integer number of days; otherwise set it to 0.
-5. Warranty: If no explicit warranty period is printed, infer the standard manufacturer warranty in months (e.g., 12 for electronics/appliances, 24 for major appliances, 0 for tuition fees, groceries, restaurants, or services).`,
+  - Extract the seller's 9-digit PAN or VAT registration number into seller_pan_vat (leave empty string if not shown).
+  - Extract the invoice or bill number into invoice_number (leave empty string if not shown).
+  - If the invoice separates Taxable Amount and VAT (typically 13% in Nepal), populate taxable_amount and vat_amount. If it is a non-VAT PAN bill or general receipt without separate VAT, set vat_amount to 0 and taxable_amount to total_amount.
+4. Expense Category: Pick the single closest category from: ${EXPENSE_CATEGORY_VALUES.join(', ')}.
+5. Payment Method: Detect how the user paid from any printed text or logos (e.g. eSewa, Khalti, Fonepay/QR, Bank Transfer/ConnectIPS, Card/POS, Cash). Choose from: ${PAYMENT_METHOD_VALUES.join(', ')}. Default to "cash" if unclear.
+6. Bill Type: Return "vat_invoice" if it is a Tax Invoice with VAT and PAN/VAT number, "pan_bill" if it has a PAN number without VAT, otherwise "general_receipt".
+7. Store Return / Exchange Window: If the receipt states a return or exchange window (e.g., "Exchange within 7 days", "14-day return policy"), set return_window_days to that integer number of days; otherwise 0.
+8. Warranty: Infer standard manufacturer warranty in months (e.g., 12 for electronics/appliances, 24 for major appliances, 0 for food, groceries, fuel, utilities, rent, travel, or services).`,
       ],
       config: {
         responseMimeType: 'application/json',
@@ -123,7 +133,18 @@ Rules:
             },
             total_amount: { type: Type.NUMBER },
             currency: { type: Type.STRING },
-            category: { type: Type.STRING },
+            category: {
+              type: Type.STRING,
+              enum: EXPENSE_CATEGORY_VALUES,
+            },
+            payment_method: {
+              type: Type.STRING,
+              enum: PAYMENT_METHOD_VALUES,
+            },
+            bill_type: {
+              type: Type.STRING,
+              enum: ['vat_invoice', 'pan_bill', 'general_receipt'],
+            },
             items: {
               type: Type.ARRAY,
               items: {
@@ -141,13 +162,32 @@ Rules:
               },
             },
           },
-          required: ['merchant_name', 'purchase_date', 'total_amount', 'currency', 'items'],
+          required: [
+            'merchant_name',
+            'purchase_date',
+            'total_amount',
+            'currency',
+            'category',
+            'payment_method',
+            'items',
+          ],
         },
       },
     })
 
-    const parsed = JSON.parse(response.text || '{}')
-    return NextResponse.json(parsed)
+    const raw = JSON.parse(response.text || '{}')
+    const normalized = {
+      ...raw,
+      category: normalizeCategory(raw.category),
+      payment_method: normalizePaymentMethod(raw.payment_method),
+      bill_type: computeBillType({
+        filePath: file.name,
+        sellerPanVat: raw.seller_pan_vat,
+        vatAmount: raw.vat_amount,
+      }),
+    }
+
+    return NextResponse.json(normalized)
   } catch (error: unknown) {
     console.error('Receipt parse error:', error)
     return NextResponse.json(

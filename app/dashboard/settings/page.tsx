@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
@@ -154,6 +154,8 @@ export default function SettingsPage() {
   }
 
   async function handleLogout() {
+    await clearOfflineVault().catch(() => {})
+    try { window.localStorage.removeItem('rv_auth_backup') } catch {}
     await supabase.auth.signOut()
     router.push('/login')
     router.refresh()

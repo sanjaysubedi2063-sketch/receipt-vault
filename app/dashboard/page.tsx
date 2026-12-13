@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
@@ -15,6 +15,17 @@ import {
   type PendingOfflineUpload,
 } from '@/lib/offline-db'
 import { applyThemeMode, DEFAULT_USER_SETTINGS, loadLocalUserSettings, normalizeThemeMode, saveLocalUserSettings, type UserVaultSettings } from '@/lib/user-settings'
+import { QuickExpenseModal, type QuickExpenseInput } from '@/components/QuickExpenseModal'
+import {
+  EXPENSE_CATEGORIES,
+  PAYMENT_METHODS,
+  computeBillType,
+  computeIsVatClaimable,
+  normalizeCategory,
+  normalizePaymentMethod,
+  type BillType,
+  type PaymentMethod,
+} from '@/lib/expense-config'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import JSZip from 'jszip'
@@ -76,6 +87,8 @@ interface ParsedReceipt {
   total_amount: number
   currency: string
   category: string
+  payment_method?: PaymentMethod
+  bill_type?: BillType
   vault_space?: VaultSpace
   is_tax_deductible?: boolean
   items: ExtractedItem[]
@@ -112,6 +125,12 @@ interface WarrantyRow {
     total_amount: number
     currency: string
     category?: string | null
+    payment_method?: PaymentMethod | null
+    bill_type?: BillType | null
+    notes?: string | null
+    is_reimbursable?: boolean | null
+    reimbursed_at?: string | null
+    is_vat_claimable?: boolean | null
     vault_space?: VaultSpace | null
     is_tax_deductible: boolean
     file_path: string
@@ -135,23 +154,10 @@ interface EditDraft {
   total_amount: number
   currency: string
   category: string
+  payment_method: PaymentMethod
   vault_space: VaultSpace
   is_tax_deductible: boolean
-}
-
-interface ManualDraft {
-  item_name: string
-  serial_number: string
-  warranty_months: number
-  return_window_days: number
-  notes: string
-  merchant_name: string
-  purchase_date: string
-  total_amount: number
-  currency: string
-  category: string
-  vault_space: VaultSpace
-  is_tax_deductible: boolean
+  is_reimbursable: boolean
 }
 
 type PeriodFilter = 'all' | 'fy_2083_84' | 'fy_2082_83' | 'ad_2026' | 'ad_2025'
@@ -311,9 +317,9 @@ export default function DashboardPage() {
   const [downloadingClaimId, setDownloadingClaimId] = useState<string | null>(null)
   const [sharingItemId, setSharingItemId] = useState<string | null>(null)
 
-  // Manual entry modal state (no receipt file required)
-  const [manualDraft, setManualDraft] = useState<ManualDraft | null>(null)
-  const [savingManual, setSavingManual] = useState(false)
+  // 5-Second Quick Expense modal state (no receipt file required)
+  const [quickExpenseOpen, setQuickExpenseOpen] = useState(false)
+  const [savingQuickExpense, setSavingQuickExpense] = useState(false)
 
   const currentQueueItem = draftQueue[0] || null
   const draft = currentQueueItem?.draft || null
@@ -526,7 +532,7 @@ export default function DashboardPage() {
     if (totalsByCurrency.size === 0) return field === 'vat_amount' ? '' : 'NPR 0'
     return Array.from(totalsByCurrency.entries())
       .map(([curr, sum]) => `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 2 })}`)
-      .join(' • ')
+      .join(' â€¢ ')
   }
 
   async function preCacheRecentMedia(rows: WarrantyRow[]) {
@@ -584,7 +590,7 @@ export default function DashboardPage() {
     const { data, error } = await supabase
       .from('warranty_items')
       .select(
-        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, return_window_days, return_expires_at, notes, receipts(merchant_name, seller_pan_vat, invoice_number, purchase_date, taxable_amount, vat_amount, total_amount, currency, category, vault_space, is_tax_deductible, file_path)'
+        'id, receipt_id, item_name, serial_number, warranty_months, warranty_expires_at, return_window_days, return_expires_at, notes, receipts(merchant_name, seller_pan_vat, invoice_number, purchase_date, taxable_amount, vat_amount, total_amount, currency, category, payment_method, bill_type, notes, is_reimbursable, reimbursed_at, is_vat_claimable, vault_space, is_tax_deductible, file_path)'
       )
       .order('warranty_expires_at', { ascending: true })
 
@@ -745,7 +751,13 @@ export default function DashboardPage() {
                 vat_amount: vat,
                 total_amount: total,
                 currency: data.currency || 'NPR',
-                category: data.category || 'General',
+                category: normalizeCategory(data.category),
+                payment_method: normalizePaymentMethod(data.payment_method),
+                bill_type: computeBillType({
+                  filePath: item.fileName,
+                  sellerPanVat: data.seller_pan_vat,
+                  vatAmount: vat,
+                }),
                 vault_space: resolvedSpace,
                 is_tax_deductible: hasBusinessTaxSignals || resolvedSpace === 'business',
                 items:
@@ -805,6 +817,7 @@ export default function DashboardPage() {
 
           await cacheReceiptMedia(filePath, item.blob)
 
+          const resolvedOfflineSpace = parsedDraft.vault_space || item.vaultSpace
           const { data: receiptRow, error: receiptError } = await supabase
             .from('receipts')
             .insert({
@@ -817,8 +830,19 @@ export default function DashboardPage() {
               vat_amount: Number(parsedDraft.vat_amount || 0),
               total_amount: Number(parsedDraft.total_amount || 0),
               currency: parsedDraft.currency || 'NPR',
-              category: parsedDraft.category?.trim() || 'General',
-              vault_space: parsedDraft.vault_space || item.vaultSpace,
+              category: normalizeCategory(parsedDraft.category),
+              payment_method: normalizePaymentMethod(parsedDraft.payment_method),
+              bill_type: computeBillType({
+                filePath,
+                sellerPanVat: parsedDraft.seller_pan_vat,
+                vatAmount: parsedDraft.vat_amount,
+              }),
+              is_vat_claimable: computeIsVatClaimable({
+                vaultSpace: resolvedOfflineSpace,
+                sellerPanVat: parsedDraft.seller_pan_vat,
+                vatAmount: parsedDraft.vat_amount,
+              }),
+              vault_space: resolvedOfflineSpace,
               is_tax_deductible: Boolean(parsedDraft.is_tax_deductible),
               file_path: filePath,
             })
@@ -901,7 +925,7 @@ export default function DashboardPage() {
 
       if (queuedCount > 0) {
         showToast(
-          `Saved ${queuedCount} receipt${queuedCount === 1 ? '' : 's'} offline — will auto-sync when online.`
+          `Saved ${queuedCount} receipt${queuedCount === 1 ? '' : 's'} offline â€” will auto-sync when online.`
         )
       } else {
         setErrorMsg('Could not store receipt in offline queue.')
@@ -963,7 +987,13 @@ export default function DashboardPage() {
             previewUrl,
             draft: {
               ...data,
-              category: data.category || 'General',
+              category: normalizeCategory(data.category),
+              payment_method: normalizePaymentMethod(data.payment_method),
+              bill_type: computeBillType({
+                filePath: currentFile.name,
+                sellerPanVat: data.seller_pan_vat,
+                vatAmount: vat,
+              }),
               seller_pan_vat: data.seller_pan_vat || '',
               invoice_number: data.invoice_number || '',
               taxable_amount: taxable,
@@ -1036,6 +1066,7 @@ export default function DashboardPage() {
 
       if (uploadError) throw uploadError
 
+      const resolvedOnlineSpace = draft.vault_space || 'personal'
       const { data: receiptRow, error: receiptError } = await supabase
         .from('receipts')
         .insert({
@@ -1048,8 +1079,19 @@ export default function DashboardPage() {
           vat_amount: Number(draft.vat_amount || 0),
           total_amount: Number(draft.total_amount || 0),
           currency: draft.currency || 'NPR',
-          category: draft.category?.trim() || 'General',
-          vault_space: draft.vault_space || 'personal',
+          category: normalizeCategory(draft.category),
+          payment_method: normalizePaymentMethod(draft.payment_method),
+          bill_type: computeBillType({
+            filePath,
+            sellerPanVat: draft.seller_pan_vat,
+            vatAmount: draft.vat_amount,
+          }),
+          is_vat_claimable: computeIsVatClaimable({
+            vaultSpace: resolvedOnlineSpace,
+            sellerPanVat: draft.seller_pan_vat,
+            vatAmount: draft.vat_amount,
+          }),
+          vault_space: resolvedOnlineSpace,
           is_tax_deductible: Boolean(draft.is_tax_deductible),
           file_path: filePath,
         })
@@ -1147,9 +1189,11 @@ export default function DashboardPage() {
       vat_amount: vat,
       total_amount: total,
       currency: w.receipts?.currency || 'NPR',
-      category: w.receipts?.category || 'General',
+      category: normalizeCategory(w.receipts?.category),
+      payment_method: normalizePaymentMethod(w.receipts?.payment_method),
       vault_space: w.receipts?.vault_space || 'personal',
       is_tax_deductible: Boolean(w.receipts?.is_tax_deductible),
+      is_reimbursable: Boolean(w.receipts?.is_reimbursable),
     })
   }
 
@@ -1184,6 +1228,7 @@ export default function DashboardPage() {
 
       if (itemErr) throw itemErr
 
+      const existingRow = warranties.find((row) => row.receipt_id === editingItem.receipt_id)
       const { error: receiptErr } = await supabase
         .from('receipts')
         .update({
@@ -1194,9 +1239,21 @@ export default function DashboardPage() {
           taxable_amount: Number(editingItem.taxable_amount || 0),
           vat_amount: Number(editingItem.vat_amount || 0),
           total_amount: Number(editingItem.total_amount || 0),
-          category: editingItem.category.trim() || 'General',
+          category: normalizeCategory(editingItem.category),
+          payment_method: normalizePaymentMethod(editingItem.payment_method),
+          bill_type: computeBillType({
+            filePath: existingRow?.receipts?.file_path || null,
+            sellerPanVat: editingItem.seller_pan_vat,
+            vatAmount: editingItem.vat_amount,
+          }),
+          is_vat_claimable: computeIsVatClaimable({
+            vaultSpace: editingItem.vault_space,
+            sellerPanVat: editingItem.seller_pan_vat,
+            vatAmount: editingItem.vat_amount,
+          }),
           vault_space: editingItem.vault_space,
           is_tax_deductible: editingItem.is_tax_deductible,
+          is_reimbursable: editingItem.is_reimbursable,
         })
         .eq('id', editingItem.receipt_id)
 
@@ -1322,45 +1379,50 @@ export default function DashboardPage() {
     setLoadingPreview(false)
   }
 
-  function openManualModal() {
-    const defaultSpace: VaultSpace = spaceFilter === 'business' ? 'business' : 'personal'
-    setManualDraft({
-      item_name: '',
-      serial_number: '',
-      warranty_months: 12,
-      return_window_days: 7,
-      notes: '',
-      merchant_name: '',
-      purchase_date: new Date().toISOString().split('T')[0],
-      total_amount: 0,
-      currency: 'NPR',
-      category: 'Electronics',
-      vault_space: defaultSpace,
-      is_tax_deductible: defaultSpace === 'business',
-    })
+  function openQuickExpenseModal() {
+    setQuickExpenseOpen(true)
   }
 
-  async function handleSaveManualItem(e: React.FormEvent) {
-    e.preventDefault()
-    if (!manualDraft || !userId) return
-    setSavingManual(true)
+  async function handleSaveQuickExpense(input: QuickExpenseInput) {
+    if (!userId) return
+    setSavingQuickExpense(true)
     setErrorMsg('')
 
     try {
-      const total = Number(manualDraft.total_amount || 0)
+      const total = Number(input.total_amount || 0)
+      const vat = Number(input.vat_amount || 0)
+      const taxable = Math.max(0, Number((total - vat).toFixed(2)))
+      const billType = computeBillType({
+        filePath: null,
+        sellerPanVat: input.seller_pan_vat,
+        vatAmount: vat,
+      })
+      const isVatClaimable = computeIsVatClaimable({
+        vaultSpace: input.vault_space,
+        sellerPanVat: input.seller_pan_vat,
+        vatAmount: vat,
+      })
+
       const { data: receiptRow, error: receiptErr } = await supabase
         .from('receipts')
         .insert({
           user_id: userId,
-          merchant_name: manualDraft.merchant_name.trim() || 'Manual Entry',
-          purchase_date: manualDraft.purchase_date,
-          taxable_amount: total,
-          vat_amount: 0,
+          merchant_name: input.merchant_name.trim() || 'Quick Expense',
+          seller_pan_vat: input.seller_pan_vat.trim() || null,
+          invoice_number: input.invoice_number.trim() || null,
+          purchase_date: input.purchase_date,
+          taxable_amount: taxable,
+          vat_amount: vat,
           total_amount: total,
-          currency: manualDraft.currency || 'NPR',
-          category: manualDraft.category.trim() || 'General',
-          vault_space: manualDraft.vault_space,
-          is_tax_deductible: manualDraft.is_tax_deductible,
+          currency: input.currency || 'NPR',
+          category: normalizeCategory(input.category),
+          payment_method: normalizePaymentMethod(input.payment_method),
+          bill_type: billType,
+          notes: input.notes.trim() || null,
+          is_reimbursable: Boolean(input.is_reimbursable),
+          is_vat_claimable: isVatClaimable,
+          vault_space: input.vault_space,
+          is_tax_deductible: Boolean(input.is_tax_deductible),
           file_path: '',
         })
         .select('id')
@@ -1368,37 +1430,34 @@ export default function DashboardPage() {
 
       if (receiptErr) throw receiptErr
 
-      const expiresAt = calculateExpiryDate(
-        manualDraft.purchase_date,
-        manualDraft.warranty_months
-      )
+      const expiresAt = calculateExpiryDate(input.purchase_date, input.warranty_months)
       const returnExpiresAt = calculateReturnExpiryDate(
-        manualDraft.purchase_date,
-        manualDraft.return_window_days
+        input.purchase_date,
+        input.return_window_days
       )
 
       const { error: itemErr } = await supabase.from('warranty_items').insert({
         user_id: userId,
         receipt_id: receiptRow.id,
-        item_name: manualDraft.item_name.trim(),
-        serial_number: manualDraft.serial_number.trim() || null,
-        warranty_months: Number(manualDraft.warranty_months || 0),
+        item_name: input.item_name.trim() || input.merchant_name.trim(),
+        serial_number: input.serial_number.trim() || null,
+        warranty_months: Number(input.warranty_months || 0),
         warranty_expires_at: expiresAt,
-        return_window_days: Number(manualDraft.return_window_days || 0),
+        return_window_days: Number(input.return_window_days || 0),
         return_expires_at: returnExpiresAt,
-        notes: manualDraft.notes.trim() || null,
+        notes: input.notes.trim() || null,
       })
 
       if (itemErr) throw itemErr
 
-      setManualDraft(null)
+      setQuickExpenseOpen(false)
       await fetchWarranties()
-      showToast('Manual item added to your vault!')
+      showToast('Expense logged!')
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to save manual item.'
+      const message = err instanceof Error ? err.message : 'Failed to save expense.'
       setErrorMsg(message)
     } finally {
-      setSavingManual(false)
+      setSavingQuickExpense(false)
     }
   }
 
@@ -1434,7 +1493,7 @@ export default function DashboardPage() {
       if (error) throw error
 
       await fetchWarranties()
-      showToast(`Duplicated "${w.item_name}" — add its serial number if needed!`)
+      showToast(`Duplicated "${w.item_name}" â€” add its serial number if needed!`)
 
       openEditModal({
         ...w,
@@ -1487,8 +1546,10 @@ export default function DashboardPage() {
       const remainingForReceipt = warranties.filter(
         (w) => w.receipt_id === item.receipt_id && w.id !== item.id
       )
-      if (remainingForReceipt.length === 0 && item.receipts?.file_path) {
-        await supabase.storage.from('receipts').remove([item.receipts.file_path])
+      if (remainingForReceipt.length === 0) {
+        if (item.receipts?.file_path) {
+          await supabase.storage.from('receipts').remove([item.receipts.file_path])
+        }
         await supabase.from('receipts').delete().eq('id', item.receipt_id)
       }
 
@@ -2051,7 +2112,7 @@ export default function DashboardPage() {
             </p>
             <p className="text-xs text-slate-500 mt-1">
               {activeWarrantyRows.length} active item{activeWarrantyRows.length === 1 ? '' : 's'}
-              {activeReturnCount > 0 ? ` • ${activeReturnCount} returnable` : ''}
+              {activeReturnCount > 0 ? ` â€¢ ${activeReturnCount} returnable` : ''}
             </p>
           </div>
 
@@ -2069,7 +2130,7 @@ export default function DashboardPage() {
               </p>
               <p className="text-xs text-slate-500 mt-1">
                 {taxRows.length} record{taxRows.length === 1 ? '' : 's'}
-                {reclaimableVatSummary ? ` • VAT: ${reclaimableVatSummary}` : ''}
+                {reclaimableVatSummary ? ` â€¢ VAT: ${reclaimableVatSummary}` : ''}
               </p>
             </div>
             <div className="flex flex-col gap-1.5 shrink-0">
@@ -2115,7 +2176,7 @@ export default function DashboardPage() {
                   : spaceFilter === 'business'
                     ? 'Business Space'
                     : 'Personal Space'}{' '}
-                • {PERIOD_RANGES[periodFilter].label}
+                â€¢ {PERIOD_RANGES[periodFilter].label}
               </span>
             </div>
 
@@ -2133,7 +2194,7 @@ export default function DashboardPage() {
                         ([curr, sum]) =>
                           `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
                       )
-                      .join(' • ')
+                      .join(' â€¢ ')
 
                     return (
                       <div key={cat.category} className="space-y-1">
@@ -2170,7 +2231,7 @@ export default function DashboardPage() {
                           ([curr, sum]) =>
                             `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
                         )
-                        .join(' • ')
+                        .join(' â€¢ ')
                       return (
                         <div
                           key={m.merchant}
@@ -2234,15 +2295,15 @@ export default function DashboardPage() {
             </h2>
             <div className="flex items-center gap-3">
               <span className="hidden sm:inline text-xs text-slate-400">
-                Auto-compressed for 4x storage • Up to 10 files
+                Auto-compressed for 4x storage â€¢ Up to 10 files
               </span>
               <button
                 type="button"
-                onClick={openManualModal}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition"
+                onClick={openQuickExpenseModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 shadow-sm transition"
               >
                 <Plus className="w-3.5 h-3.5" />
-                Manual Entry (No Receipt)
+                Quick Expense (No Bill)
               </button>
             </div>
           </div>
@@ -2312,7 +2373,7 @@ export default function DashboardPage() {
               </p>
               {savedPercent > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
-                  Compressed {formatFileSize(totalOriginalBytes)} → {formatFileSize(totalOptimizedBytes)} (Saved {savedPercent}%)
+                  Compressed {formatFileSize(totalOriginalBytes)} â†’ {formatFileSize(totalOptimizedBytes)} (Saved {savedPercent}%)
                 </span>
               )}
             </div>
@@ -2688,6 +2749,44 @@ export default function DashboardPage() {
                     ))}
                   </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label className="text-xs text-slate-500">Expense Category</label>
+                      <select
+                        value={normalizeCategory(draft.category)}
+                        onChange={(e) =>
+                          updateCurrentDraft({ ...draft, category: e.target.value })
+                        }
+                        className="w-full border rounded-lg px-3 py-1.5 text-sm bg-white mt-1"
+                      >
+                        {EXPENSE_CATEGORIES.map((cat) => (
+                          <option key={cat.value} value={cat.value}>
+                            {cat.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500">Paid Via</label>
+                      <select
+                        value={normalizePaymentMethod(draft.payment_method)}
+                        onChange={(e) =>
+                          updateCurrentDraft({
+                            ...draft,
+                            payment_method: e.target.value as PaymentMethod,
+                          })
+                        }
+                        className="w-full border rounded-lg px-3 py-1.5 text-sm bg-white mt-1"
+                      >
+                        {PAYMENT_METHODS.map((pm) => (
+                          <option key={pm.value} value={pm.value}>
+                            {pm.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
                   <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
@@ -2849,16 +2948,16 @@ export default function DashboardPage() {
                         )}
                       </div>
                       <p className="text-xs text-slate-500">
-                        {w.receipts?.merchant_name} • Purchased {w.receipts?.purchase_date}
-                        {w.receipts?.invoice_number ? ` • Bill #${w.receipts.invoice_number}` : ''}
+                        {w.receipts?.merchant_name} â€¢ Purchased {w.receipts?.purchase_date}
+                        {w.receipts?.invoice_number ? ` â€¢ Bill #${w.receipts.invoice_number}` : ''}
                         {w.receipts?.total_amount
-                          ? ` • ${w.receipts.currency} ${w.receipts.total_amount}`
+                          ? ` â€¢ ${w.receipts.currency} ${w.receipts.total_amount}`
                           : ''}
                         {Number(w.receipts?.vat_amount || 0) > 0
                           ? ` (incl. VAT ${w.receipts?.vat_amount})`
                           : ''}
-                        {hasWarranty ? ` • ${w.warranty_months} mo warranty` : ''}
-                        {w.serial_number ? ` • S/N: ${w.serial_number}` : ''}
+                        {hasWarranty ? ` â€¢ ${w.warranty_months} mo warranty` : ''}
+                        {w.serial_number ? ` â€¢ S/N: ${w.serial_number}` : ''}
                       </p>
                       {w.notes && (() => {
                         const phone = extractPhoneFromNotes(w.notes)
@@ -3354,262 +3453,15 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Manual Entry Modal (No Receipt Required) */}
-      {manualDraft && (
-        <div
-          onClick={() => setManualDraft(null)}
-          className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSaveManualItem}
-            className="bg-white rounded-xl max-w-md w-full overflow-hidden shadow-xl max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b">
-              <h3 className="font-semibold text-sm flex items-center gap-2">
-                <Plus className="w-4 h-4 text-emerald-600" />
-                Add Item Manually (No Receipt Required)
-              </h3>
-              <button
-                type="button"
-                onClick={() => setManualDraft(null)}
-                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-3.5 text-sm">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-slate-500">Vault Space:</span>
-                {(['personal', 'business'] as const).map((sp) => (
-                  <button
-                    key={sp}
-                    type="button"
-                    onClick={() =>
-                      setManualDraft({
-                        ...manualDraft,
-                        vault_space: sp,
-                        is_tax_deductible: sp === 'business',
-                      })
-                    }
-                    className={`px-3 py-1 rounded-lg text-xs font-medium border capitalize transition ${
-                      manualDraft.vault_space === sp
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {sp}
-                  </button>
-                ))}
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-600">Item / Product Name *</label>
-                <input
-                  required
-                  placeholder="e.g. Samsung Microwave, Laptop Battery, Bicycle"
-                  value={manualDraft.item_name}
-                  onChange={(e) =>
-                    setManualDraft({ ...manualDraft, item_name: e.target.value })
-                  }
-                  className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-slate-400 mr-1">
-                    Quick Coverage Presets:
-                  </span>
-                  {WARRANTY_PRESETS.map((preset) => {
-                    const active =
-                      manualDraft.warranty_months === preset.months &&
-                      manualDraft.return_window_days === preset.returnDays
-                    return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() =>
-                          setManualDraft({
-                            ...manualDraft,
-                            warranty_months: preset.months,
-                            return_window_days: preset.returnDays,
-                          })
-                        }
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition ${
-                          active
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    )
-                  })}
-                </div>
-
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="text-xs font-medium text-slate-600">Warranty (Mo)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={manualDraft.warranty_months}
-                      onChange={(e) =>
-                        setManualDraft({
-                          ...manualDraft,
-                          warranty_months: Number(e.target.value || 0),
-                        })
-                      }
-                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-medium text-slate-600">Return (Days)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={manualDraft.return_window_days}
-                      onChange={(e) =>
-                        setManualDraft({
-                          ...manualDraft,
-                          return_window_days: Number(e.target.value || 0),
-                        })
-                      }
-                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-medium text-slate-600">Serial No.</label>
-                    <input
-                      placeholder="Optional"
-                      value={manualDraft.serial_number}
-                      onChange={(e) =>
-                        setManualDraft({ ...manualDraft, serial_number: e.target.value })
-                      }
-                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Store / Seller Name</label>
-                  <input
-                    placeholder="e.g. New Road Electronics"
-                    value={manualDraft.merchant_name}
-                    onChange={(e) =>
-                      setManualDraft({ ...manualDraft, merchant_name: e.target.value })
-                    }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Category</label>
-                  <input
-                    value={manualDraft.category}
-                    onChange={(e) =>
-                      setManualDraft({ ...manualDraft, category: e.target.value })
-                    }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                  />
-                  <div className="flex flex-wrap gap-1 mt-1.5">
-                    {CATEGORY_PRESETS.map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setManualDraft({ ...manualDraft, category: cat })}
-                        className={`px-2 py-0.5 rounded text-[10px] font-medium border transition ${
-                          manualDraft.category === cat
-                            ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Purchase Date (AD)</label>
-                  <input
-                    type="date"
-                    required
-                    value={manualDraft.purchase_date}
-                    onChange={(e) =>
-                      setManualDraft({ ...manualDraft, purchase_date: e.target.value })
-                    }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-600">Amount (NPR)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={manualDraft.total_amount}
-                    onChange={(e) =>
-                      setManualDraft({
-                        ...manualDraft,
-                        total_amount: Number(e.target.value || 0),
-                      })
-                    }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-600">
-                  Service Center / Warranty Notes
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Optional warranty terms, seller phone, or serial notes..."
-                  value={manualDraft.notes}
-                  onChange={(e) => setManualDraft({ ...manualDraft, notes: e.target.value })}
-                  className="w-full border rounded-lg px-3 py-1.5 mt-1 text-xs"
-                />
-              </div>
-
-              <label className="flex items-center gap-2 text-slate-700 cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={manualDraft.is_tax_deductible}
-                  onChange={(e) =>
-                    setManualDraft({ ...manualDraft, is_tax_deductible: e.target.checked })
-                  }
-                  className="rounded border-slate-300"
-                />
-                Mark as business / tax-deductible expense
-              </label>
-            </div>
-
-            <div className="px-5 py-3 bg-slate-50 border-t flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setManualDraft(null)}
-                className="px-4 py-1.5 rounded-lg text-sm text-slate-600 hover:bg-slate-200"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingManual}
-                className="bg-emerald-600 text-white px-4 py-1.5 rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
-              >
-                {savingManual ? 'Saving...' : 'Add to Vault'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* 5-Second Quick Expense Modal (No Receipt Required) */}
+      <QuickExpenseModal
+        open={quickExpenseOpen}
+        defaultSpace={spaceFilter === 'business' ? 'business' : 'personal'}
+        defaultCurrency="NPR"
+        saving={savingQuickExpense}
+        onClose={() => setQuickExpenseOpen(false)}
+        onSubmit={handleSaveQuickExpense}
+      />
 
       {/* Receipt Image / PDF Preview Modal */}
       {previewUrl && (

@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
@@ -195,9 +195,17 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
         }
       } catch {
         if (!active) return
-        setSupported(false)
-        setLocked(false)
-        setHtmlLockClass(false)
+        if (pref === '1') {
+          setSupported(true)
+          setEnabled(true)
+          setLocked(true)
+          setHtmlLockClass(true)
+          setAuthError('Biometric check temporarily unavailable. Tap below to retry.')
+        } else {
+          setSupported(false)
+          setLocked(false)
+          setHtmlLockClass(false)
+        }
       }
     }
 
@@ -263,6 +271,11 @@ export function BiometricGate({ children }: { children: React.ReactNode }) {
 
       if (document.visibilityState === 'hidden') {
         backgroundedAtRef.current = Date.now()
+        if (graceMs === 0) {
+          unlockedThisLaunchRef.current = false
+          setLocked(true)
+          setHtmlLockClass(true)
+        }
       } else if (document.visibilityState === 'visible' && backgroundedAtRef.current) {
         const elapsed = Date.now() - backgroundedAtRef.current
         backgroundedAtRef.current = null
