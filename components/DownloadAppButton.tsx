@@ -38,10 +38,10 @@ export function DownloadAppButton({
   const isAndroid = /android/i.test(window.navigator.userAgent);
   const label =
     variant === "compact"
-      ? "Get APK"
+      ? "Get APK v1.1"
       : isAndroid
-      ? "Download Android App"
-      : "Download Android APK";
+      ? "Download Android App (v1.1)"
+      : "Download Android APK (v1.1)";
 
   const baseStyles =
     variant === "compact"

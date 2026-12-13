@@ -708,10 +708,10 @@ export default function SettingsPage() {
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        ReceiptVault for Android (APK v1.0.0)
+                        ReceiptVault for Android (APK v1.1.0)
                       </div>
                       <div className="text-xs text-slate-500">
-                        Direct installer (5.36 MB) with native fingerprint &amp; PIN lock support.
+                        Direct installer with native fingerprint &amp; PIN lock, CA ZIP/CSV export to Downloads, and WhatsApp/eSewa Share Sheet support.
                       </div>
                     </div>
                     <a

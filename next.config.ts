@@ -20,7 +20,7 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        source: '/ReceiptVault.apk',
+        source: '/:path*.apk',
         headers: apkHeaders,
       },
       {
