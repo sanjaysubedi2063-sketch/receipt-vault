@@ -1,4 +1,4 @@
-﻿'use client'
+'use client'
 
 import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
@@ -21,9 +21,13 @@ import {
   PAYMENT_METHODS,
   computeBillType,
   computeIsVatClaimable,
+  getBillTypeMeta,
+  getCategoryMeta,
+  getPaymentMethodMeta,
   normalizeCategory,
   normalizePaymentMethod,
   type BillType,
+  type ExpenseCategory,
   type PaymentMethod,
 } from '@/lib/expense-config'
 import Link from 'next/link'
@@ -283,8 +287,20 @@ export default function DashboardPage() {
   const [showInsights, setShowInsights] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'returnable' | 'active' | 'expiring' | 'expired' | 'receipt_only' | 'tax'
+    | 'all'
+    | 'vat_invoices'
+    | 'no_bill'
+    | 'reimbursable'
+    | 'tax'
+    | 'returnable'
+    | 'active'
+    | 'expiring'
+    | 'expired'
+    | 'receipt_only'
   >('all')
+  const [categoryFilter, setCategoryFilter] = useState<'all' | ExpenseCategory>('all')
+  const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all')
+  const [togglingReimbReceiptId, setTogglingReimbReceiptId] = useState<string | null>(null)
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all')
   const [sortMode, setSortMode] = useState<SortMode>('expiring_soon')
 
@@ -532,7 +548,7 @@ export default function DashboardPage() {
     if (totalsByCurrency.size === 0) return field === 'vat_amount' ? '' : 'NPR 0'
     return Array.from(totalsByCurrency.entries())
       .map(([curr, sum]) => `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 2 })}`)
-      .join(' â€¢ ')
+      .join(' • ')
   }
 
   async function preCacheRecentMedia(rows: WarrantyRow[]) {
@@ -1162,6 +1178,47 @@ export default function DashboardPage() {
       setErrorMsg(err.message || 'Could not update tax status.')
     } finally {
       setTogglingTaxReceiptId(null)
+    }
+  }
+
+  async function handleToggleReimbursed(w: WarrantyRow) {
+    if (!w.receipts) return
+    const nextReimbursedAt = w.receipts.reimbursed_at ? null : new Date().toISOString()
+    setTogglingReimbReceiptId(w.receipt_id)
+    setErrorMsg('')
+
+    try {
+      const { error } = await supabase
+        .from('receipts')
+        .update({
+          is_reimbursable: true,
+          reimbursed_at: nextReimbursedAt,
+        })
+        .eq('id', w.receipt_id)
+
+      if (error) throw error
+
+      setWarranties((prev) =>
+        prev.map((row) =>
+          row.receipt_id === w.receipt_id && row.receipts
+            ? {
+                ...row,
+                receipts: {
+                  ...row.receipts,
+                  is_reimbursable: true,
+                  reimbursed_at: nextReimbursedAt,
+                },
+              }
+            : row
+        )
+      )
+      showToast(nextReimbursedAt ? 'Marked as Reimbursed' : 'Marked as Pending Reimbursement')
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Could not update reimbursement status.'
+      setErrorMsg(message)
+    } finally {
+      setTogglingReimbReceiptId(null)
     }
   }
 
@@ -1939,6 +1996,24 @@ export default function DashboardPage() {
 
   const maxMonthlySum = Math.max(...monthlyTrend.map((m) => m.rawSum), 1)
 
+  const resolveRowBillType = (w: WarrantyRow): BillType =>
+    w.receipts?.bill_type ||
+    computeBillType({
+      filePath: w.receipts?.file_path,
+      sellerPanVat: w.receipts?.seller_pan_vat,
+      vatAmount: w.receipts?.vat_amount,
+    })
+
+  const vatInvoiceCount = scopedWarranties.filter(
+    (w) => resolveRowBillType(w) === 'vat_invoice'
+  ).length
+  const noBillCount = scopedWarranties.filter(
+    (w) => !w.receipts?.file_path || resolveRowBillType(w) === 'no_bill'
+  ).length
+  const reimbursableCount = scopedWarranties.filter((w) =>
+    Boolean(w.receipts?.is_reimbursable)
+  ).length
+
   // Filter, search & sort logic
   const filteredWarranties = scopedWarranties
     .filter((w) => {
@@ -1947,17 +2022,34 @@ export default function DashboardPage() {
       const hasActiveReturn = Boolean(
         w.return_expires_at && getDaysRemaining(w.return_expires_at) >= 0
       )
+      const rowCategory = normalizeCategory(w.receipts?.category)
+      const rowPayment = normalizePaymentMethod(w.receipts?.payment_method)
+      const rowBillType = resolveRowBillType(w)
+      const catLabel = getCategoryMeta(rowCategory).label.toLowerCase()
+      const pmLabel = getPaymentMethodMeta(rowPayment).label.toLowerCase()
+      const billLabel = getBillTypeMeta(rowBillType).label.toLowerCase()
+
       const q = searchQuery.toLowerCase()
       const matchesSearch =
+        !q ||
         w.item_name.toLowerCase().includes(q) ||
         (w.receipts?.merchant_name || '').toLowerCase().includes(q) ||
         (w.serial_number || '').toLowerCase().includes(q) ||
         (w.notes || '').toLowerCase().includes(q) ||
+        (w.receipts?.notes || '').toLowerCase().includes(q) ||
         (w.receipts?.category || '').toLowerCase().includes(q) ||
+        catLabel.includes(q) ||
+        pmLabel.includes(q) ||
+        billLabel.includes(q) ||
         (w.receipts?.seller_pan_vat || '').toLowerCase().includes(q) ||
         (w.receipts?.invoice_number || '').toLowerCase().includes(q)
 
       if (!matchesSearch) return false
+      if (categoryFilter !== 'all' && rowCategory !== categoryFilter) return false
+      if (paymentFilter !== 'all' && rowPayment !== paymentFilter) return false
+      if (statusFilter === 'vat_invoices') return rowBillType === 'vat_invoice'
+      if (statusFilter === 'no_bill') return !w.receipts?.file_path || rowBillType === 'no_bill'
+      if (statusFilter === 'reimbursable') return Boolean(w.receipts?.is_reimbursable)
       if (statusFilter === 'returnable') return hasActiveReturn
       if (statusFilter === 'active') return hasWarranty && daysLeft > 30
       if (statusFilter === 'expiring') return hasWarranty && daysLeft >= 0 && daysLeft <= 30
@@ -2112,7 +2204,7 @@ export default function DashboardPage() {
             </p>
             <p className="text-xs text-slate-500 mt-1">
               {activeWarrantyRows.length} active item{activeWarrantyRows.length === 1 ? '' : 's'}
-              {activeReturnCount > 0 ? ` â€¢ ${activeReturnCount} returnable` : ''}
+              {activeReturnCount > 0 ? ` • ${activeReturnCount} returnable` : ''}
             </p>
           </div>
 
@@ -2130,7 +2222,7 @@ export default function DashboardPage() {
               </p>
               <p className="text-xs text-slate-500 mt-1">
                 {taxRows.length} record{taxRows.length === 1 ? '' : 's'}
-                {reclaimableVatSummary ? ` â€¢ VAT: ${reclaimableVatSummary}` : ''}
+                {reclaimableVatSummary ? ` • VAT: ${reclaimableVatSummary}` : ''}
               </p>
             </div>
             <div className="flex flex-col gap-1.5 shrink-0">
@@ -2176,7 +2268,7 @@ export default function DashboardPage() {
                   : spaceFilter === 'business'
                     ? 'Business Space'
                     : 'Personal Space'}{' '}
-                â€¢ {PERIOD_RANGES[periodFilter].label}
+                • {PERIOD_RANGES[periodFilter].label}
               </span>
             </div>
 
@@ -2194,7 +2286,7 @@ export default function DashboardPage() {
                         ([curr, sum]) =>
                           `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
                       )
-                      .join(' â€¢ ')
+                      .join(' • ')
 
                     return (
                       <div key={cat.category} className="space-y-1">
@@ -2231,7 +2323,7 @@ export default function DashboardPage() {
                           ([curr, sum]) =>
                             `${curr} ${sum.toLocaleString(undefined, { maximumFractionDigits: 0 })}`
                         )
-                        .join(' â€¢ ')
+                        .join(' • ')
                       return (
                         <div
                           key={m.merchant}
@@ -2295,7 +2387,7 @@ export default function DashboardPage() {
             </h2>
             <div className="flex items-center gap-3">
               <span className="hidden sm:inline text-xs text-slate-400">
-                Auto-compressed for 4x storage â€¢ Up to 10 files
+                Auto-compressed for 4x storage • Up to 10 files
               </span>
               <button
                 type="button"
@@ -2832,36 +2924,77 @@ export default function DashboardPage() {
               Your Protected Vault ({filteredWarranties.length})
             </h2>
 
-            <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-              <div className="relative flex-1 sm:w-64">
+            <div className="flex flex-col sm:flex-row flex-wrap gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:w-60">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
-                  placeholder="Search item, store, category, PAN..."
+                  placeholder="Search merchant, item, eSewa, PAN..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full bg-white border rounded-lg pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg pl-9 pr-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
-              <div className="flex items-center gap-1.5 bg-white border rounded-lg px-2.5 py-1.5 text-xs">
+              <select
+                aria-label="Filter by category"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value as 'all' | ExpenseCategory)}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
+              >
+                <option value="all">All Categories</option>
+                {EXPENSE_CATEGORIES.map((cat) => (
+                  <option key={cat.value} value={cat.value}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by payment method"
+                value={paymentFilter}
+                onChange={(e) => setPaymentFilter(e.target.value as 'all' | PaymentMethod)}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
+              >
+                <option value="all">All Payments</option>
+                {PAYMENT_METHODS.map((pm) => (
+                  <option key={pm.value} value={pm.value}>
+                    {pm.label}
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs">
                 <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
                 <select
                   value={sortMode}
                   onChange={(e) => setSortMode(e.target.value as SortMode)}
-                  className="bg-transparent font-medium text-slate-700 focus:outline-none"
+                  className="bg-transparent font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
                 >
-                  <option value="expiring_soon">Expiring Soonest</option>
                   <option value="newest_purchase">Newest Purchase</option>
+                  <option value="expiring_soon">Expiring Soonest</option>
                 </select>
               </div>
             </div>
           </div>
 
           {/* Filter Pills */}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {[
               { id: 'all', label: 'All' },
+              {
+                id: 'vat_invoices',
+                label: `VAT Invoices${vatInvoiceCount > 0 ? ` (${vatInvoiceCount})` : ''}`,
+              },
+              {
+                id: 'no_bill',
+                label: `Unbilled${noBillCount > 0 ? ` (${noBillCount})` : ''}`,
+              },
+              {
+                id: 'reimbursable',
+                label: `Reimbursable${reimbursableCount > 0 ? ` (${reimbursableCount})` : ''}`,
+              },
+              { id: 'tax', label: 'Tax Deductible' },
               {
                 id: 'returnable',
                 label: `Return Window${activeReturnCount > 0 ? ` (${activeReturnCount})` : ''}`,
@@ -2870,20 +3003,37 @@ export default function DashboardPage() {
               { id: 'expiring', label: 'Expiring Soon' },
               { id: 'expired', label: 'Expired' },
               { id: 'receipt_only', label: 'Receipt Only' },
-              { id: 'tax', label: 'Tax Deductible' },
             ].map((tab) => (
               <button
                 key={tab.id}
-                onClick={() => setStatusFilter(tab.id as any)}
+                onClick={() => setStatusFilter(tab.id as typeof statusFilter)}
                 className={`px-3 py-1 rounded-full text-xs font-medium transition ${
                   statusFilter === tab.id
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white border text-slate-600 hover:bg-slate-100'
+                    ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
                 {tab.label}
               </button>
             ))}
+
+            {(statusFilter !== 'all' ||
+              categoryFilter !== 'all' ||
+              paymentFilter !== 'all' ||
+              searchQuery.trim() !== '') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('all')
+                  setCategoryFilter('all')
+                  setPaymentFilter('all')
+                  setSearchQuery('')
+                }}
+                className="px-2.5 py-1 rounded-full text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+              >
+                Clear filters
+              </button>
+            )}
           </div>
 
           {loadingList ? (
@@ -2905,28 +3055,77 @@ export default function DashboardPage() {
                 const hasActiveReturn = returnDaysLeft !== null && returnDaysLeft >= 0
                 const isTax = Boolean(w.receipts?.is_tax_deductible)
                 const space = w.receipts?.vault_space || 'personal'
+                const categoryMeta = getCategoryMeta(w.receipts?.category)
+                const paymentMeta = getPaymentMethodMeta(w.receipts?.payment_method)
+                const billType = resolveRowBillType(w)
+                const billTypeMeta = getBillTypeMeta(billType)
+                const isVatClaimable =
+                  Boolean(w.receipts?.is_vat_claimable) ||
+                  computeIsVatClaimable({
+                    vaultSpace: space,
+                    sellerPanVat: w.receipts?.seller_pan_vat,
+                    vatAmount: w.receipts?.vat_amount,
+                  })
+                const isReimbursable = Boolean(w.receipts?.is_reimbursable)
+                const isReimbursed = Boolean(w.receipts?.reimbursed_at)
 
                 return (
                   <div
                     key={w.id}
-                    className="bg-white border rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm"
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm"
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="font-semibold text-slate-900">{w.item_name}</h3>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <h3 className="font-semibold text-slate-900 dark:text-slate-100 mr-1">
+                          {w.item_name}
+                        </h3>
                         <span
                           className={`px-2 py-0.5 rounded text-[11px] font-medium border ${
                             space === 'business'
-                              ? 'bg-purple-50 text-purple-700 border-purple-200'
-                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                              ? 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/50 dark:text-purple-300 dark:border-purple-800'
+                              : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
                           }`}
                         >
                           {space === 'business' ? 'Business' : 'Personal'}
                         </span>
-                        {w.receipts?.category && w.receipts.category !== 'General' && (
-                          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            {w.receipts.category}
+                        <span
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium ${categoryMeta.badgeClass}`}
+                        >
+                          {categoryMeta.label}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium ${paymentMeta.badgeClass}`}
+                        >
+                          {paymentMeta.label}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium ${billTypeMeta.badgeClass}`}
+                        >
+                          {billTypeMeta.label}
+                        </span>
+                        {isVatClaimable && (
+                          <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">
+                            VAT Claimable
                           </span>
+                        )}
+                        {isReimbursable && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleReimbursed(w)}
+                            disabled={togglingReimbReceiptId === w.receipt_id}
+                            title={
+                              isReimbursed
+                                ? 'Reimbursed — click to mark pending'
+                                : 'Pending reimbursement — click to mark reimbursed'
+                            }
+                            className={`px-2 py-0.5 rounded text-[11px] font-medium border transition ${
+                              isReimbursed
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                                : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                            }`}
+                          >
+                            {isReimbursed ? 'Reimbursed ✓' : 'Reimbursable'}
+                          </button>
                         )}
                         <button
                           type="button"
@@ -2935,29 +3134,29 @@ export default function DashboardPage() {
                           title="Click to toggle Tax-Deductible status"
                           className={`px-2 py-0.5 rounded text-[11px] font-medium border transition ${
                             isTax
-                              ? 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
-                              : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100 hover:text-slate-800'
+                              ? 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800'
+                              : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100 hover:text-slate-800 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
                           }`}
                         >
                           {isTax ? 'Tax Deductible' : '+ Tax'}
                         </button>
                         {w.receipts?.seller_pan_vat && (
-                          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
+                          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
                             PAN/VAT: {w.receipts.seller_pan_vat}
                           </span>
                         )}
                       </div>
                       <p className="text-xs text-slate-500">
-                        {w.receipts?.merchant_name} â€¢ Purchased {w.receipts?.purchase_date}
-                        {w.receipts?.invoice_number ? ` â€¢ Bill #${w.receipts.invoice_number}` : ''}
+                        {w.receipts?.merchant_name} • Purchased {w.receipts?.purchase_date}
+                        {w.receipts?.invoice_number ? ` • Bill #${w.receipts.invoice_number}` : ''}
                         {w.receipts?.total_amount
-                          ? ` â€¢ ${w.receipts.currency} ${w.receipts.total_amount}`
+                          ? ` • ${w.receipts.currency} ${w.receipts.total_amount}`
                           : ''}
                         {Number(w.receipts?.vat_amount || 0) > 0
                           ? ` (incl. VAT ${w.receipts?.vat_amount})`
                           : ''}
-                        {hasWarranty ? ` â€¢ ${w.warranty_months} mo warranty` : ''}
-                        {w.serial_number ? ` â€¢ S/N: ${w.serial_number}` : ''}
+                        {hasWarranty ? ` • ${w.warranty_months} mo warranty` : ''}
+                        {w.serial_number ? ` • S/N: ${w.serial_number}` : ''}
                       </p>
                       {w.notes && (() => {
                         const phone = extractPhoneFromNotes(w.notes)
@@ -3267,27 +3466,42 @@ export default function DashboardPage() {
                 </div>
                 <div>
                   <label className="text-xs font-medium text-slate-600">Category</label>
-                  <input
-                    value={editingItem.category}
+                  <select
+                    value={normalizeCategory(editingItem.category)}
                     onChange={(e) => setEditingItem({ ...editingItem, category: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
-                  />
-                  <div className="flex flex-wrap gap-1 mt-1.5">
-                    {CATEGORY_PRESETS.map((cat) => (
+                    className="w-full border rounded-lg px-3 py-1.5 mt-1 bg-white"
+                  >
+                    {EXPENSE_CATEGORIES.map((cat) => (
+                      <option key={cat.value} value={cat.value}>
+                        {cat.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-slate-600">Paid Via</label>
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  {PAYMENT_METHODS.map((pm) => {
+                    const active = normalizePaymentMethod(editingItem.payment_method) === pm.value
+                    return (
                       <button
-                        key={cat}
+                        key={pm.value}
                         type="button"
-                        onClick={() => setEditingItem({ ...editingItem, category: cat })}
-                        className={`px-2 py-0.5 rounded text-[10px] font-medium border transition ${
-                          editingItem.category === cat
+                        onClick={() =>
+                          setEditingItem({ ...editingItem, payment_method: pm.value })
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition ${
+                          active
                             ? 'bg-emerald-600 text-white border-emerald-600'
                             : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
-                        {cat}
+                        {pm.label}
                       </button>
-                    ))}
-                  </div>
+                    )
+                  })}
                 </div>
               </div>
 
@@ -3408,17 +3622,30 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 text-slate-700 cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={editingItem.is_tax_deductible}
-                  onChange={(e) =>
-                    setEditingItem({ ...editingItem, is_tax_deductible: e.target.checked })
-                  }
-                  className="rounded border-slate-300"
-                />
-                Mark as business / PAN-VAT tax-deductible expense
-              </label>
+              <div className="space-y-2 pt-1">
+                <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editingItem.is_tax_deductible}
+                    onChange={(e) =>
+                      setEditingItem({ ...editingItem, is_tax_deductible: e.target.checked })
+                    }
+                    className="rounded border-slate-300"
+                  />
+                  Mark as business / PAN-VAT tax-deductible expense
+                </label>
+                <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editingItem.is_reimbursable}
+                    onChange={(e) =>
+                      setEditingItem({ ...editingItem, is_reimbursable: e.target.checked })
+                    }
+                    className="rounded border-slate-300"
+                  />
+                  Mark as reimbursable expense
+                </label>
+              </div>
             </div>
 
             <div className="px-5 py-3 bg-slate-50 border-t flex items-center justify-between gap-2">

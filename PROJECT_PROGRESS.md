@@ -1,4 +1,4 @@
-﻿# ReceiptVault — Expense Record-Keeping Master Roadmap
+# ReceiptVault — Expense Record-Keeping Master Roadmap
 
 ## Product Guardrails
 - **Core Identity:** Proof-backed Personal + Business expense record-keeping & warranty ledger tailored for Nepal.
