@@ -1860,7 +1860,60 @@ export default function DashboardPage() {
     }
   }
 
-  function triggerBlobDownload(blob: Blob, filename: string) {
+  async function blobToBase64(blob: Blob): Promise<string> {
+    const buf = await blob.arrayBuffer()
+    const bytes = new Uint8Array(buf)
+    let binary = ''
+    const chunkSize = 0x8000
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+    }
+    return btoa(binary)
+  }
+
+  async function triggerBlobDownload(blob: Blob, filename: string) {
+    const cap = (window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean
+        getPlatform?: () => string
+        Plugins?: {
+          ReceiptVaultExport?: {
+            saveAndShareFile?: (opts: {
+              filename: string
+              base64Data: string
+              mimeType: string
+              shareSheet?: boolean
+            }) => Promise<{ savedLocation?: string }>
+          }
+        }
+      }
+    }).Capacitor
+
+    if (
+      cap?.isNativePlatform?.() &&
+      cap?.getPlatform?.() === 'android' &&
+      cap?.Plugins?.ReceiptVaultExport?.saveAndShareFile
+    ) {
+      try {
+        const base64Data = await blobToBase64(blob)
+        const res = await cap.Plugins.ReceiptVaultExport.saveAndShareFile({
+          filename,
+          base64Data,
+          mimeType: blob.type || 'application/octet-stream',
+          shareSheet: true,
+        })
+        showToast(
+          res?.savedLocation
+            ? `Saved to ${res.savedLocation}`
+            : `Saved ${filename} to Downloads`
+        )
+        return
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Native export failed; trying browser fallback.'
+        showToast(msg)
+      }
+    }
+
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -1871,21 +1924,21 @@ export default function DashboardPage() {
     URL.revokeObjectURL(url)
   }
 
-  function handleExportFilteredCsv() {
+  async function handleExportFilteredCsv() {
     if (filteredWarranties.length === 0) {
       showToast(`No records in this view to export (${PERIOD_RANGES[periodFilter].label}).`)
       return
     }
     const csvText = buildExpenseLedgerCsv(filteredWarranties, getExportMeta())
     const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' })
-    triggerBlobDownload(
+    await triggerBlobDownload(
       blob,
       `receiptvault_ledger_${spaceFilter}_${periodFilter}_${new Date().toISOString().split('T')[0]}.csv`
     )
     showToast(`Exported ${filteredWarranties.length} ledger rows to CSV!`)
   }
 
-  function handleExportTaxCsv() {
+  async function handleExportTaxCsv() {
     const taxItems = warranties.filter(
       (w) =>
         w.receipts?.is_tax_deductible &&
@@ -1899,7 +1952,7 @@ export default function DashboardPage() {
 
     const csvText = buildExpenseLedgerCsv(taxItems, getExportMeta())
     const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' })
-    triggerBlobDownload(
+    await triggerBlobDownload(
       blob,
       `pan_vat_tax_${spaceFilter}_${periodFilter}_${new Date().toISOString().split('T')[0]}.csv`
     )
