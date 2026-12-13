@@ -83,6 +83,7 @@ import {
   ChevronUp,
   Share2,
   Store,
+  Paperclip,
 } from 'lucide-react'
 
 type VaultSpace = 'personal' | 'business'
@@ -309,6 +310,9 @@ export default function DashboardPage() {
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExpenseCategory>('all')
   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all')
   const [togglingReimbReceiptId, setTogglingReimbReceiptId] = useState<string | null>(null)
+  const [attachingProofReceiptId, setAttachingProofReceiptId] = useState<string | null>(null)
+  const attachProofInputRef = useRef<HTMLInputElement | null>(null)
+  const attachProofTargetRef = useRef<WarrantyRow | null>(null)
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('all')
   const [bsMonthFilter, setBsMonthFilter] = useState<'all' | number>('all')
   const [sortMode, setSortMode] = useState<SortMode>('expiring_soon')
@@ -1401,6 +1405,80 @@ export default function DashboardPage() {
       URL.revokeObjectURL(previewUrl)
     }
     setPreviewUrl(null)
+  }
+
+  function handleTriggerAttachProof(item: WarrantyRow) {
+    attachProofTargetRef.current = item
+    attachProofInputRef.current?.click()
+  }
+
+  async function handleAttachProofFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    const target = attachProofTargetRef.current
+    e.target.value = ''
+    if (!file || !target) return
+
+    setAttachingProofReceiptId(target.receipt_id)
+    setErrorMsg('')
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+      if (!user) throw new Error('Please sign in again to attach a bill proof.')
+
+      const processedFile = await compressReceiptImage(file)
+      const rawExt =
+        processedFile.name.split('.').pop()?.toLowerCase() ||
+        (processedFile.type === 'application/pdf' ? 'pdf' : 'jpg')
+      const ext = rawExt.replace(/[^a-z0-9]/g, '') || 'jpg'
+      const storagePath = `${user.id}/${Date.now()}_proof_${target.receipt_id.slice(0, 8)}.${ext}`
+
+      const { error: uploadError } = await supabase.storage
+        .from('receipts')
+        .upload(storagePath, processedFile, {
+          upsert: false,
+          contentType: processedFile.type || undefined,
+        })
+      if (uploadError) throw uploadError
+
+      const nextBillType = computeBillType({
+        filePath: storagePath,
+        sellerPanVat: target.receipts?.seller_pan_vat,
+        vatAmount: target.receipts?.vat_amount,
+      })
+
+      const { error: updateError } = await supabase
+        .from('receipts')
+        .update({ file_path: storagePath, bill_type: nextBillType })
+        .eq('id', target.receipt_id)
+
+      if (updateError) {
+        await supabase.storage.from('receipts').remove([storagePath]).catch(() => {})
+        throw updateError
+      }
+
+      setWarranties((prev) =>
+        prev.map((row) =>
+          row.receipt_id === target.receipt_id && row.receipts
+            ? {
+                ...row,
+                receipts: {
+                  ...row.receipts,
+                  file_path: storagePath,
+                  bill_type: nextBillType,
+                },
+              }
+            : row
+        )
+      )
+      showToast(`Bill proof attached to "${target.item_name}"!`)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to attach bill proof.'
+      setErrorMsg(message)
+    } finally {
+      setAttachingProofReceiptId(null)
+      attachProofTargetRef.current = null
+    }
   }
 
   async function handleViewReceipt(filePath?: string, title?: string) {
@@ -3725,10 +3803,27 @@ export default function DashboardPage() {
                         </button>
                       )}
 
+                      {!w.receipts?.file_path && (
+                        <button
+                          type="button"
+                          onClick={() => handleTriggerAttachProof(w)}
+                          disabled={attachingProofReceiptId === w.receipt_id}
+                          title="Attach Bill Photo or PDF Proof"
+                          className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded-lg border border-amber-300 dark:border-amber-800 disabled:opacity-50 transition"
+                        >
+                          {attachingProofReceiptId === w.receipt_id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Paperclip className="w-3.5 h-3.5" />
+                          )}
+                          <span>Attach Proof</span>
+                        </button>
+                      )}
+
                       <button
                         onClick={() => openEditModal(w)}
                         title="Edit Item, Category & Tax Details"
-                        className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border"
+                        className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700"
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
@@ -3738,7 +3833,7 @@ export default function DashboardPage() {
                           onClick={() => handleCopyProofLink(w)}
                           disabled={sharingItemId === w.id}
                           title="Copy 7-Day Shareable Proof Link (WhatsApp / Viber)"
-                          className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg border disabled:opacity-50"
+                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-50"
                         >
                           {sharingItemId === w.id ? (
                             <Loader2 className="w-4 h-4 animate-spin" />
@@ -3753,7 +3848,7 @@ export default function DashboardPage() {
                           onClick={() => handleViewReceipt(w.receipts?.file_path, w.item_name)}
                           disabled={loadingPreview}
                           title="View Original Receipt"
-                          className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border"
+                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700"
                         >
                           <Eye className="w-4 h-4" />
                         </button>
@@ -3763,7 +3858,7 @@ export default function DashboardPage() {
                         onClick={() => handleDuplicateItem(w)}
                         disabled={duplicatingId === w.id}
                         title="Duplicate Item (for repeat/bulk units)"
-                        className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg border disabled:opacity-50"
+                        className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-50"
                       >
                         <Copy className="w-4 h-4" />
                       </button>
@@ -3771,7 +3866,7 @@ export default function DashboardPage() {
                       <button
                         onClick={() => handleDeleteItem(w)}
                         title="Delete Item"
-                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg border"
+                        className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg border border-slate-200 dark:border-slate-700"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -3784,6 +3879,15 @@ export default function DashboardPage() {
         </section>
       </main>
 
+      {/* Hidden file input for 1-click Attach Proof on unbilled records */}
+      <input
+        ref={attachProofInputRef}
+        type="file"
+        accept="image/*,application/pdf"
+        onChange={handleAttachProofFileChange}
+        className="hidden"
+      />
+
       {/* Edit Saved Item Modal */}
       {editingItem && (
         <div
@@ -3795,7 +3899,7 @@ export default function DashboardPage() {
             onSubmit={handleUpdateSavedItem}
             className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-md w-full overflow-hidden shadow-xl max-h-[90vh] overflow-y-auto"
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100">
               <h3 className="font-semibold text-sm flex items-center gap-2">
                 <Pencil className="w-4 h-4 text-emerald-600" />
                 Edit Vault Item, Category & Tax Info
@@ -3811,15 +3915,15 @@ export default function DashboardPage() {
 
             <div className="p-5 space-y-3.5 text-sm">
               <div>
-                <label className="text-xs font-medium text-slate-600">Vault Space</label>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Vault Space</label>
                 <div className="grid grid-cols-2 gap-2 mt-1">
                   <button
                     type="button"
                     onClick={() => setEditingItem({ ...editingItem, vault_space: 'personal' })}
                     className={`py-1.5 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 ${
                       editingItem.vault_space === 'personal'
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                        ? 'bg-slate-900 dark:bg-emerald-600 text-white border-slate-900 dark:border-emerald-600'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
                     }`}
                   >
                     <User className="w-3.5 h-3.5" />
@@ -3830,8 +3934,8 @@ export default function DashboardPage() {
                     onClick={() => setEditingItem({ ...editingItem, vault_space: 'business' })}
                     className={`py-1.5 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 ${
                       editingItem.vault_space === 'business'
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-600 hover:bg-slate-50'
+                        ? 'bg-slate-900 dark:bg-emerald-600 text-white border-slate-900 dark:border-emerald-600'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
                     }`}
                   >
                     <Briefcase className="w-3.5 h-3.5" />
@@ -3841,12 +3945,12 @@ export default function DashboardPage() {
               </div>
 
               <div>
-                <label className="text-xs font-medium text-slate-600">Item Name</label>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Item Name</label>
                 <input
                   required
                   value={editingItem.item_name}
                   onChange={(e) => setEditingItem({ ...editingItem, item_name: e.target.value })}
-                  className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                  className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                 />
               </div>
 
@@ -3872,8 +3976,8 @@ export default function DashboardPage() {
                         }
                         className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition ${
                           active
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            ? 'bg-slate-900 dark:bg-emerald-600 text-white border-slate-900 dark:border-emerald-600'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                         }`}
                       >
                         {preset.label}
@@ -3884,7 +3988,7 @@ export default function DashboardPage() {
 
                 <div className="grid grid-cols-3 gap-2.5">
                   <div>
-                    <label className="text-xs font-medium text-slate-600">Warranty (Mo)</label>
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Warranty (Mo)</label>
                     <input
                       type="number"
                       min={0}
@@ -3895,11 +3999,11 @@ export default function DashboardPage() {
                           warranty_months: Number(e.target.value || 0),
                         })
                       }
-                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                      className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-medium text-slate-600">Return (Days)</label>
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Return (Days)</label>
                     <input
                       type="number"
                       min={0}
@@ -3910,25 +4014,25 @@ export default function DashboardPage() {
                           return_window_days: Number(e.target.value || 0),
                         })
                       }
-                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                      className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-medium text-slate-600">Serial No.</label>
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Serial No.</label>
                     <input
                       placeholder="Optional"
                       value={editingItem.serial_number}
                       onChange={(e) =>
                         setEditingItem({ ...editingItem, serial_number: e.target.value })
                       }
-                      className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                      className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                     />
                   </div>
                 </div>
               </div>
 
               <div>
-                <label className="text-xs font-medium text-slate-600">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                   Service Center / Claim Notes
                 </label>
                 <textarea
@@ -3942,22 +4046,22 @@ export default function DashboardPage() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Store / Seller Name</label>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Store / Seller Name</label>
                   <input
                     required
                     value={editingItem.merchant_name}
                     onChange={(e) =>
                       setEditingItem({ ...editingItem, merchant_name: e.target.value })
                     }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Category</label>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Category</label>
                   <select
                     value={normalizeCategory(editingItem.category)}
                     onChange={(e) => setEditingItem({ ...editingItem, category: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1 bg-white"
+                    className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                   >
                     {EXPENSE_CATEGORIES.map((cat) => (
                       <option key={cat.value} value={cat.value}>
@@ -3969,7 +4073,7 @@ export default function DashboardPage() {
               </div>
 
               <div>
-                <label className="text-xs font-medium text-slate-600">Paid Via</label>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Paid Via</label>
                 <div className="flex flex-wrap gap-1.5 mt-1.5">
                   {PAYMENT_METHODS.map((pm) => {
                     const active = normalizePaymentMethod(editingItem.payment_method) === pm.value
@@ -3983,7 +4087,7 @@ export default function DashboardPage() {
                         className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition ${
                           active
                             ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                         }`}
                       >
                         {pm.label}
@@ -3995,32 +4099,32 @@ export default function DashboardPage() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Seller PAN / VAT No.</label>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Seller PAN / VAT No.</label>
                   <input
                     placeholder="9-digit PAN/VAT"
                     value={editingItem.seller_pan_vat}
                     onChange={(e) =>
                       setEditingItem({ ...editingItem, seller_pan_vat: e.target.value })
                     }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Invoice / Bill No.</label>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Invoice / Bill No.</label>
                   <input
                     placeholder="Optional"
                     value={editingItem.invoice_number}
                     onChange={(e) =>
                       setEditingItem({ ...editingItem, invoice_number: e.target.value })
                     }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-medium text-slate-600">Purchase Date (AD)</label>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">Purchase Date (AD)</label>
                   <input
                     type="date"
                     required
@@ -4028,11 +4132,11 @@ export default function DashboardPage() {
                     onChange={(e) =>
                       setEditingItem({ ...editingItem, purchase_date: e.target.value })
                     }
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-slate-600">
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                     Taxable ({editingItem.currency})
                   </label>
                   <input
@@ -4048,7 +4152,7 @@ export default function DashboardPage() {
                         total_amount: Number((taxable + editingItem.vat_amount).toFixed(2)),
                       })
                     }}
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
               </div>
@@ -4056,7 +4160,7 @@ export default function DashboardPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-medium text-slate-600">
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                       VAT ({editingItem.currency})
                     </label>
                     <button
@@ -4087,11 +4191,11 @@ export default function DashboardPage() {
                         total_amount: Number((editingItem.taxable_amount + vat).toFixed(2)),
                       })
                     }}
-                    className="w-full border rounded-lg px-3 py-1.5 mt-1"
+                    className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-1.5 mt-1"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-slate-600">
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                     Grand Total ({editingItem.currency})
                   </label>
                   <input
