@@ -1,5 +1,7 @@
 'use client'
 import FinancialOverviewPanel from '@/components/FinancialOverviewPanel'
+import RecurringBillsCard from '@/components/RecurringBillsCard'
+import { detectRecurringBills } from '@/lib/recurring-radar'
 import EditExpenseModal, { type EditDraft } from '@/components/EditExpenseModal'
 
 import { useEffect, useRef, useState } from 'react'
@@ -2126,6 +2128,20 @@ export default function DashboardPage() {
   const pendingReimbSummary = formatCurrencyTotals(pendingReimbRows) || 'NPR 0'
 
   // Spend, Category & Payment Insights Aggregation (Deduplicated per receipt)
+  const recurringSummary = detectRecurringBills(
+    warranties
+      .filter((w) => w.receipts && (spaceFilter === 'all' || (w.receipts.vault_space || 'personal') === spaceFilter))
+      .map((w) => ({
+        id: w.receipt_id,
+        merchant_name: w.receipts!.merchant_name,
+        purchase_date: w.receipts!.purchase_date,
+        total_amount: w.receipts!.total_amount,
+        currency: w.receipts!.currency,
+        category: w.receipts!.category,
+        vault_space: w.receipts!.vault_space,
+      }))
+  )
+
   const uniqueScopedReceipts = Array.from(
     new Map(
       scopedWarranties
@@ -2818,6 +2834,8 @@ export default function DashboardPage() {
             maxMonthlySum={maxMonthlySum}
           />
         )}
+
+        <RecurringBillsCard summary={recurringSummary} />
 
         {/* Upload Card */}
         <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
