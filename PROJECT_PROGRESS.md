@@ -29,3 +29,4 @@
 - [x] **Phase 9 — Dashboard Component Extraction:** Extracted `FinancialOverviewPanel.tsx` and `EditExpenseModal.tsx` out of `app/dashboard/page.tsx`.
 - [x] **Phase 10A -- Recurring Bills & Price-Drift Radar:** Added `lib/recurring-radar.ts` and `components/RecurringBillsCard.tsx` with AD/BS due dates and price-creep alerts.
 - [x] **Phase 10B -- Warranty Claim Pack & Redacted Resale Proof Card:** Added `lib/proof-pack.ts` and `components/ProofPackModal.tsx` with live PNG generator, adjustable bill privacy redaction bars, service-center dialer, WhatsApp text copy, Print/PDF, and Android Share Sheet export.
+- [x] **Phase 10C -- Split Bill & Udharo Tracker:** Added `lib/split-ledger.ts`, `components/UdharoTrackerCard.tsx`, and `components/SplitBillModal.tsx` with equal/custom splits, 1-tap WhatsApp settlement nudges, 1-tap Mark Settled, and automatic net Personal Spend adjustment.

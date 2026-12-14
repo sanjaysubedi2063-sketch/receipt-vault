@@ -2,6 +2,19 @@
 import FinancialOverviewPanel from '@/components/FinancialOverviewPanel'
 import RecurringBillsCard from '@/components/RecurringBillsCard'
 import ProofPackModal from '@/components/ProofPackModal'
+import UdharoTrackerCard from '@/components/UdharoTrackerCard'
+import SplitBillModal from '@/components/SplitBillModal'
+import { Users as SplitUsersIcon } from 'lucide-react'
+import {
+  getNetExpenseAmount,
+  getSplitMetrics,
+  parseReceiptSplit,
+  preserveSplitMeta,
+  serializeReceiptSplit,
+  stripSplitMeta,
+  summarizeUdharoLedger,
+  type ReceiptSplitData,
+} from '@/lib/split-ledger'
 import { ShieldCheck as ProofPackIcon } from 'lucide-react'
 import { detectRecurringBills } from '@/lib/recurring-radar'
 import EditExpenseModal, { type EditDraft } from '@/components/EditExpenseModal'
@@ -270,6 +283,9 @@ export default function DashboardPage() {
   const [userEmail, setUserEmail] = useState<string>('')
   const [warranties, setWarranties] = useState<WarrantyRow[]>([])
   const [proofPackItem, setProofPackItem] = useState<WarrantyRow | null>(null)
+  const [splitTargetItem, setSplitTargetItem] = useState<WarrantyRow | null>(null)
+  const [savingSplit, setSavingSplit] = useState(false)
+  const [settlingUdharoKey, setSettlingUdharoKey] = useState<string | null>(null)
   const [loadingList, setLoadingList] = useState(true)
 
   // Space, insights toggle, search, status, sort & fiscal period filter state
@@ -1292,7 +1308,74 @@ export default function DashboardPage() {
     }
   }
 
-  function openEditModal(w: WarrantyRow) {
+  async function handleSaveSplit(receiptId: string, split: ReceiptSplitData | null) {
+    setSavingSplit(true)
+    setErrorMsg('')
+    try {
+      const currentRow = warranties.find((row) => row.receipt_id === receiptId)
+      const cleanNotes = stripSplitMeta(currentRow?.receipts?.notes || '')
+      const nextNotes = serializeReceiptSplit(cleanNotes, split)
+      const hasSplit = Boolean(split && split.participants.length > 0)
+      const allSettled =
+        hasSplit && split!.participants.every((p) => Boolean(p.settledAt))
+      const nextReimbursedAt = hasSplit && allSettled ? new Date().toISOString() : null
+
+      const { error } = await supabase
+        .from('receipts')
+        .update({
+          notes: nextNotes,
+          is_reimbursable: hasSplit,
+          reimbursed_at: nextReimbursedAt,
+        })
+        .eq('id', receiptId)
+
+      if (error) throw error
+
+      setWarranties((prev) =>
+        prev.map((row) =>
+          row.receipt_id === receiptId && row.receipts
+            ? {
+                ...row,
+                receipts: {
+                  ...row.receipts,
+                  notes: nextNotes,
+                  is_reimbursable: hasSplit,
+                  reimbursed_at: nextReimbursedAt,
+                },
+              }
+            : row
+        )
+      )
+      setSplitTargetItem(null)
+      showToast(hasSplit ? 'Split bill updated!' : 'Split cleared.')
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save split.')
+    } finally {
+      setSavingSplit(false)
+    }
+  }
+
+  async function handleToggleUdharoSettle(receiptId: string, participantId: string) {
+    const key = `${receiptId}__${participantId}`
+    setSettlingUdharoKey(key)
+    try {
+      const currentRow = warranties.find((row) => row.receipt_id === receiptId)
+      const { split } = parseReceiptSplit(currentRow?.receipts?.notes)
+      if (!split) return
+      const nextSplit: ReceiptSplitData = {
+        participants: split.participants.map((p) =>
+          p.id === participantId
+            ? { ...p, settledAt: p.settledAt ? null : new Date().toISOString() }
+            : p
+        ),
+      }
+      await handleSaveSplit(receiptId, nextSplit)
+    } finally {
+      setSettlingUdharoKey(null)
+    }
+  }
+
+    function openEditModal(w: WarrantyRow) {
     const total = Number(w.receipts?.total_amount ?? 0)
     const vat = Number(w.receipts?.vat_amount ?? 0)
     const taxable =
@@ -2145,7 +2228,21 @@ export default function DashboardPage() {
       }))
   )
 
-  const uniqueScopedReceipts = Array.from(
+  const udharoSummary = summarizeUdharoLedger(
+    warranties
+      .filter((w) => w.receipts && (spaceFilter === 'all' || (w.receipts.vault_space || 'personal') === spaceFilter))
+      .map((w) => ({
+        receiptId: w.receipt_id,
+        title: w.item_name || w.receipts!.merchant_name,
+        merchantName: w.receipts!.merchant_name,
+        purchaseDate: w.receipts!.purchase_date,
+        totalAmount: w.receipts!.total_amount,
+        currency: w.receipts!.currency,
+        notes: w.receipts!.notes,
+      }))
+  )
+
+    const uniqueScopedReceipts = Array.from(
     new Map(
       scopedWarranties
         .filter((w) => w.receipts)
@@ -2839,6 +2936,13 @@ export default function DashboardPage() {
         )}
 
         <RecurringBillsCard summary={recurringSummary} />
+
+        <UdharoTrackerCard
+          summary={udharoSummary}
+          settlingKey={settlingUdharoKey}
+          onToggleSettle={handleToggleUdharoSettle}
+          onToast={showToast}
+        />
 
         {/* Upload Card */}
         <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
@@ -3766,6 +3870,18 @@ export default function DashboardPage() {
                         <ProofPackIcon className="w-4 h-4" />
                       </button>
 
+                      <button
+                        onClick={() => setSplitTargetItem(w)}
+                        title="Split Bill / Track Udharo (Who Owes Me)"
+                        className={`p-1.5 rounded-lg border ${
+                          getSplitMetrics(Number(w.receipts?.total_amount) || 0, w.receipts?.notes).pendingCount > 0
+                            ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        <SplitUsersIcon className="w-4 h-4" />
+                      </button>
+
                       {w.receipts?.file_path && (
                         <button
                           onClick={() => handleCopyProofLink(w)}
@@ -3824,6 +3940,26 @@ export default function DashboardPage() {
         accept="image/*,application/pdf"
         onChange={handleAttachProofFileChange}
         className="hidden"
+      />
+
+      <SplitBillModal
+        target={
+          splitTargetItem && splitTargetItem.receipts
+            ? {
+                receiptId: splitTargetItem.receipt_id,
+                title: splitTargetItem.item_name || splitTargetItem.receipts.merchant_name,
+                merchantName: splitTargetItem.receipts.merchant_name,
+                purchaseDate: splitTargetItem.receipts.purchase_date,
+                totalAmount: splitTargetItem.receipts.total_amount,
+                currency: splitTargetItem.receipts.currency,
+                notes: splitTargetItem.receipts.notes,
+              }
+            : null
+        }
+        saving={savingSplit}
+        onClose={() => setSplitTargetItem(null)}
+        onSave={handleSaveSplit}
+        onToast={showToast}
       />
 
       <ProofPackModal
