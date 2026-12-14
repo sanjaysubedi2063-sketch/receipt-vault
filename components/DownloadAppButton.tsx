@@ -38,10 +38,10 @@ export function DownloadAppButton({
   const isAndroid = /android/i.test(window.navigator.userAgent);
   const label =
     variant === "compact"
-      ? "Get APK v1.1"
+      ? "Get APK v1.3"
       : isAndroid
-      ? "Download Android App (v1.1)"
-      : "Download Android APK (v1.1)";
+      ? "Download Android App (v1.3)"
+      : "Download Android APK (v1.3)";
 
   const baseStyles =
     variant === "compact"
@@ -54,7 +54,7 @@ export function DownloadAppButton({
 
   return (
     <a
-      href="/downloads/ReceiptVault.apk"
+      href="/downloads/ReceiptVault.apk?v=1.3"
       download="ReceiptVault.apk"
       className={combinedClasses}
     >
