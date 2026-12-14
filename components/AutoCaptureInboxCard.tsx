@@ -73,11 +73,21 @@ export default function AutoCaptureInboxCard({ defaultSpace, onApproveDraft, onT
     syncNative()
     const p = getNativeNotifyPlugin()
     let unsub: (() => Promise<void>) | null = null
-    if (p?.addListener) {
-      p.addListener('notificationCaptured', (raw) => {
-        const parsed = parseNepalAlert(raw, defaultSpace)
-        if (parsed) setDrafts((prev) => (prev.some((d) => d.id === parsed.id) ? prev : [parsed, ...prev]))
-      }).then((h) => { unsub = h.remove }).catch(() => {})
+    if (typeof p?.addListener === 'function') {
+      try {
+        const listenerRes = p.addListener('notificationCaptured', (raw) => {
+          const parsed = parseNepalAlert(raw, defaultSpace)
+          if (parsed) setDrafts((prev) => (prev.some((d) => d.id === parsed.id) ? prev : [parsed, ...prev]))
+        }) as unknown as { then?: (fn: (h: { remove?: () => Promise<void> }) => void) => { catch?: (fn: () => void) => void }; remove?: () => Promise<void> } | undefined
+        if (listenerRes && typeof listenerRes.then === 'function') {
+          const chained = listenerRes.then((h) => {
+            if (h && typeof h.remove === 'function') unsub = h.remove
+          })
+          if (chained && typeof chained.catch === 'function') chained.catch(() => {})
+        } else if (listenerRes && typeof listenerRes.remove === 'function') {
+          unsub = listenerRes.remove
+        }
+      } catch {}
     }
     const onVis = () => { if (document.visibilityState === 'visible') syncNative() }
     window.addEventListener('focus', syncNative)
@@ -230,3 +240,4 @@ export default function AutoCaptureInboxCard({ defaultSpace, onApproveDraft, onT
     </section>
   )
 }
+
