@@ -1,4 +1,4 @@
-import PasskeyShim from '../components/PasskeyShim';
+﻿import PasskeyShim from '../components/PasskeyShim';
 import type { Metadata, Viewport } from 'next'
 import { Inter } from 'next/font/google'
 import { Suspense } from 'react'
@@ -62,7 +62,7 @@ export default function RootLayout({
         </BiometricGate>
         <script
           dangerouslySetInnerHTML={{
-            __html: `if ('serviceWorker' in navigator) { window.addEventListener('load', function() { navigator.serviceWorker.register('/sw.js').catch(function() {}); }); }`,
+            __html: `if ('serviceWorker' in navigator) { var isNative = Boolean(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()); if (isNative) { navigator.serviceWorker.getRegistrations().then(function(regs) { regs.forEach(function(r) { r.unregister(); }); }).catch(function(){}); } else { window.addEventListener('load', function() { navigator.serviceWorker.register('/sw.js').catch(function() {}); }); } }`,
           }}
         />
       </body>
