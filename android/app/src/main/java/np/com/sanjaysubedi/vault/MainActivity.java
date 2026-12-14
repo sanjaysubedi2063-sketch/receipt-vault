@@ -13,6 +13,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ReceiptVaultLockPlugin.class);
         registerPlugin(ReceiptVaultExportPlugin.class);
         registerPlugin(ReceiptVaultSharePlugin.class);
+        registerPlugin(ReceiptVaultNotifyPlugin.class);
         super.onCreate(savedInstanceState);
         ReceiptVaultSharePlugin.ingestIntent(this, getIntent());
         EdgeToEdge.enable(this);

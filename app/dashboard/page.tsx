@@ -3,6 +3,8 @@ import FinancialOverviewPanel from '@/components/FinancialOverviewPanel'
 import RecurringBillsCard from '@/components/RecurringBillsCard'
 import ProofPackModal from '@/components/ProofPackModal'
 import UdharoTrackerCard from '@/components/UdharoTrackerCard'
+import AutoCaptureInboxCard from '@/components/AutoCaptureInboxCard'
+import { type ParsedNepalAlert } from '@/lib/nepal-alert-parser'
 import SplitBillModal from '@/components/SplitBillModal'
 import { Users as SplitUsersIcon } from 'lucide-react'
 import {
@@ -1745,6 +1747,67 @@ export default function DashboardPage() {
     }
   }
 
+  async function handleApproveAutoCapture(draft: ParsedNepalAlert): Promise<boolean> {
+    if (!userId) return false
+    setErrorMsg('')
+    try {
+      const total = Number(draft.amount || 0)
+      if (!(total > 0)) return false
+      const merchant = draft.merchantName.trim() || 'Wallet Payment'
+      const noteText = draft.rawSnippet
+        ? `Auto-captured (${draft.sourceLabel}): ${draft.rawSnippet}`
+        : `Auto-captured via ${draft.sourceLabel}`
+
+      const { data: receiptRow, error: receiptErr } = await supabase
+        .from('receipts')
+        .insert({
+          user_id: userId,
+          merchant_name: merchant,
+          seller_pan_vat: null,
+          invoice_number: null,
+          purchase_date: draft.purchaseDate,
+          taxable_amount: total,
+          vat_amount: 0,
+          total_amount: total,
+          currency: draft.currency || 'NPR',
+          category: normalizeCategory(draft.category),
+          payment_method: normalizePaymentMethod(draft.paymentMethod),
+          bill_type: 'no_bill',
+          notes: noteText,
+          is_reimbursable: false,
+          is_vat_claimable: false,
+          vault_space: draft.vaultSpace,
+          is_tax_deductible: draft.vaultSpace === 'business',
+          file_path: '',
+        })
+        .select('id')
+        .single()
+
+      if (receiptErr) throw receiptErr
+
+      const { error: itemErr } = await supabase.from('warranty_items').insert({
+        user_id: userId,
+        receipt_id: receiptRow.id,
+        item_name: merchant,
+        serial_number: null,
+        warranty_months: 0,
+        warranty_expires_at: calculateExpiryDate(draft.purchaseDate, 0),
+        return_window_days: 0,
+        return_expires_at: calculateReturnExpiryDate(draft.purchaseDate, 0),
+        notes: noteText,
+      })
+
+      if (itemErr) throw itemErr
+
+      await fetchWarranties()
+      showToast(`Saved ${draft.currency} ${Math.round(total).toLocaleString()} (${merchant})!`)
+      return true
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save captured alert.')
+      return false
+    }
+  }
+
   function extractPhoneFromNotes(notes: string | null): string | null {
     if (!notes) return null
     const match = notes.match(/(?:\+?\d[\d\s\-()]{6,}\d)/)
@@ -2934,6 +2997,12 @@ export default function DashboardPage() {
             maxMonthlySum={maxMonthlySum}
           />
         )}
+
+        <AutoCaptureInboxCard
+          defaultSpace={spaceFilter === 'business' ? 'business' : 'personal'}
+          onApproveDraft={handleApproveAutoCapture}
+          onToast={showToast}
+        />
 
         <RecurringBillsCard summary={recurringSummary} />
 
