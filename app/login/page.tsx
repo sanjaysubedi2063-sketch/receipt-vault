@@ -1,6 +1,6 @@
-'use client'
+﻿'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useRouter } from 'next/navigation'
 import { Eye, EyeOff, ShieldCheck } from 'lucide-react'
@@ -18,6 +18,18 @@ export default function LoginPage() {
   const router = useRouter()
   const supabase = createClient()
 
+  useEffect(() => {
+    let active = true
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (active && session) {
+        router.replace('/dashboard')
+      }
+    }).catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [router, supabase])
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setMessage('')
@@ -29,18 +41,48 @@ export default function LoginPage() {
 
     setLoading(true)
 
-    const { error } =
-      mode === 'login'
-        ? await supabase.auth.signInWithPassword({ email, password })
-        : await supabase.auth.signUp({ email, password })
+    try {
+      const { data, error } =
+        mode === 'login'
+          ? await supabase.auth.signInWithPassword({ email, password })
+          : await supabase.auth.signUp({ email, password })
 
-    if (error) {
-      setMessage(error.message)
-    } else {
-      router.push('/dashboard')
-      router.refresh()
+      if (error) {
+        setMessage(error.message)
+        setLoading(false)
+        return
+      }
+
+      if (data?.session) {
+        try {
+          window.localStorage.setItem(
+            'rv_auth_backup',
+            JSON.stringify({
+              access_token: data.session.access_token,
+              refresh_token: data.session.refresh_token,
+            })
+          )
+        } catch {
+          // Ignore storage restrictions
+        }
+      }
+
+      const isNativeCapacitor =
+        typeof window !== 'undefined' &&
+        Boolean(
+          (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+        )
+
+      if (isNativeCapacitor) {
+        window.location.assign('/dashboard')
+      } else {
+        router.replace('/dashboard')
+        router.refresh()
+      }
+    } catch (err: unknown) {
+      setMessage(err instanceof Error ? err.message : 'Unable to sign in right now.')
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   return (
