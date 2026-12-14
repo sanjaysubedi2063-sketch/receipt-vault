@@ -1,6 +1,8 @@
 'use client'
 import FinancialOverviewPanel from '@/components/FinancialOverviewPanel'
 import RecurringBillsCard from '@/components/RecurringBillsCard'
+import ProofPackModal from '@/components/ProofPackModal'
+import { ShieldCheck as ProofPackIcon } from 'lucide-react'
 import { detectRecurringBills } from '@/lib/recurring-radar'
 import EditExpenseModal, { type EditDraft } from '@/components/EditExpenseModal'
 
@@ -267,6 +269,7 @@ export default function DashboardPage() {
   const offlineSyncLockRef = useRef(false)
   const [userEmail, setUserEmail] = useState<string>('')
   const [warranties, setWarranties] = useState<WarrantyRow[]>([])
+  const [proofPackItem, setProofPackItem] = useState<WarrantyRow | null>(null)
   const [loadingList, setLoadingList] = useState(true)
 
   // Space, insights toggle, search, status, sort & fiscal period filter state
@@ -3755,6 +3758,14 @@ export default function DashboardPage() {
                         <Pencil className="w-4 h-4" />
                       </button>
 
+                      <button
+                        onClick={() => setProofPackItem(w)}
+                        title="Warranty Claim Pack & Redacted Resale Card"
+                        className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-indigo-700 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg border border-slate-200 dark:border-slate-700"
+                      >
+                        <ProofPackIcon className="w-4 h-4" />
+                      </button>
+
                       {w.receipts?.file_path && (
                         <button
                           onClick={() => handleCopyProofLink(w)}
@@ -3813,6 +3824,36 @@ export default function DashboardPage() {
         accept="image/*,application/pdf"
         onChange={handleAttachProofFileChange}
         className="hidden"
+      />
+
+      <ProofPackModal
+        item={
+          proofPackItem && proofPackItem.receipts
+            ? {
+                id: proofPackItem.id,
+                itemName: proofPackItem.item_name,
+                serialNumber: proofPackItem.serial_number,
+                warrantyMonths: proofPackItem.warranty_months,
+                warrantyExpiresAt: proofPackItem.warranty_expires_at,
+                notes: proofPackItem.notes,
+                merchantName: proofPackItem.receipts.merchant_name,
+                sellerPanVat: proofPackItem.receipts.seller_pan_vat,
+                invoiceNumber: proofPackItem.receipts.invoice_number,
+                purchaseDate: proofPackItem.receipts.purchase_date,
+                totalAmount: proofPackItem.receipts.total_amount,
+                currency: proofPackItem.receipts.currency,
+                category: proofPackItem.receipts.category,
+                paymentMethod: proofPackItem.receipts.payment_method,
+                filePath: proofPackItem.receipts.file_path,
+              }
+            : null
+        }
+        onClose={() => setProofPackItem(null)}
+        loadReceiptBlob={async (fp) => {
+          const { data, error } = await supabase.storage.from('receipts').download(fp)
+          return error || !data ? null : data
+        }}
+        onToast={showToast}
       />
 
       {/* Edit Saved Item Modal */}
