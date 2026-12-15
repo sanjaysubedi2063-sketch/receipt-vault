@@ -1670,11 +1670,15 @@ export default function DashboardPage() {
   }
 
   async function handleSaveQuickExpense(input: QuickExpenseInput) {
-    if (!userId) return
     setSavingQuickExpense(true)
     setErrorMsg('')
 
     try {
+      const activeUserId =
+        userId || (await supabase.auth.getUser()).data.user?.id
+      if (!activeUserId) {
+        throw new Error('Session is still loading. Please try saving again.')
+      }
       const total = Number(input.total_amount || 0)
       const vat = Number(input.vat_amount || 0)
       const taxable = Math.max(0, Number((total - vat).toFixed(2)))
@@ -1692,7 +1696,7 @@ export default function DashboardPage() {
       const { data: receiptRow, error: receiptErr } = await supabase
         .from('receipts')
         .insert({
-          user_id: userId,
+          user_id: activeUserId,
           merchant_name: input.merchant_name.trim() || 'Quick Expense',
           seller_pan_vat: input.seller_pan_vat.trim() || null,
           invoice_number: input.invoice_number.trim() || null,
@@ -1723,7 +1727,7 @@ export default function DashboardPage() {
       )
 
       const { error: itemErr } = await supabase.from('warranty_items').insert({
-        user_id: userId,
+        user_id: activeUserId,
         receipt_id: receiptRow.id,
         item_name: input.item_name.trim() || input.merchant_name.trim(),
         serial_number: input.serial_number.trim() || null,

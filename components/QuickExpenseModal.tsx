@@ -105,6 +105,15 @@ export function QuickExpenseModal({
     setNotes('')
   }, [open, defaultSpace])
 
+    useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, saving, onClose])
+
   if (!open) return null
 
   const totalAmount = Math.max(0, Number(amountStr || 0))
